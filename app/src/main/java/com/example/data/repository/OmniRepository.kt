@@ -2903,6 +2903,8 @@ class OmniRepository(
             executeUpdatePlan(conversationId, argumentsJson)
         } else if (toolName == com.example.data.workspace.WorkspaceTools.READ_URL_TOOL_NAME) {
             com.example.data.workspace.WorkspaceWeb.execute(okHttpClient, argumentsJson)
+        } else if (toolName == com.example.data.workspace.WorkspaceTools.FETCH_PAGE_TOOL_NAME) {
+            com.example.data.workspace.WorkspacePageReader.execute(context, argumentsJson)
         } else if (com.example.data.workspace.WorkspaceGit.isGitTool(toolName)) {
             val root = java.io.File(context.filesDir, "workspace")
             val token = secretVault.getApiKey(TinkSecretVault.INTEGRATION_GITHUB_PAT_ID)

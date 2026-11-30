@@ -52,6 +52,7 @@ object WorkspaceTools {
     const val BUILD_STATUS_TOOL_NAME = "build_status"
     const val ADD_LESSON_TOOL_NAME = "add_lesson"
     const val READ_URL_TOOL_NAME = "read_url"
+    const val FETCH_PAGE_TOOL_NAME = "fetch_page"
     const val UNDO_TOOL_NAME = "undo_last_change"
 
     const val SNAPSHOTS_DIR_NAME = ".snapshots"
@@ -82,6 +83,7 @@ object WorkspaceTools {
         BUILD_STATUS_TOOL_NAME,
         ADD_LESSON_TOOL_NAME,
         READ_URL_TOOL_NAME,
+        FETCH_PAGE_TOOL_NAME,
         UNDO_TOOL_NAME
     )
 
@@ -218,7 +220,8 @@ object WorkspaceTools {
                 """{"type":"object","properties":{}}""",
                 readOnly = false
             )
-        ) + WorkspaceGit.buildToolEntities() + WorkspaceWeb.buildToolEntity()
+        ) + WorkspaceGit.buildToolEntities() + WorkspaceWeb.buildToolEntity() +
+            WorkspacePageReader.buildToolEntity()
     }
 
     fun buildToolDefinitions(): List<McpToolDefinition> {
