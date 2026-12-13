@@ -54,6 +54,7 @@ object WorkspaceTools {
     const val READ_URL_TOOL_NAME = "read_url"
     const val FETCH_PAGE_TOOL_NAME = "fetch_page"
     const val UNDO_TOOL_NAME = "undo_last_change"
+    const val INSTALL_SKILL_TOOL_NAME = "install_skill"
 
     const val SNAPSHOTS_DIR_NAME = ".snapshots"
 
@@ -84,7 +85,8 @@ object WorkspaceTools {
         ADD_LESSON_TOOL_NAME,
         READ_URL_TOOL_NAME,
         FETCH_PAGE_TOOL_NAME,
-        UNDO_TOOL_NAME
+        UNDO_TOOL_NAME,
+        INSTALL_SKILL_TOOL_NAME
     )
 
     private val WRITE_TOOL_NAMES = setOf(
@@ -95,7 +97,8 @@ object WorkspaceTools {
         GIT_CLONE_TOOL_NAME,
         GIT_COMMIT_PUSH_TOOL_NAME,
         GIT_PULL_TOOL_NAME,
-        UNDO_TOOL_NAME
+        UNDO_TOOL_NAME,
+        INSTALL_SKILL_TOOL_NAME
     )
 
     fun isWorkspaceTool(toolName: String): Boolean = toolName in TOOL_NAMES
@@ -209,6 +212,17 @@ object WorkspaceTools {
                     "touching the project. One or two sentences, concrete. Read the project's " +
                     "LESSONS.md with read_file before starting work on a cloned project.",
                 """{"type":"object","properties":{"path":{"type":"string","description":"Project folder inside the workspace."},"lesson":{"type":"string","description":"The lesson, one or two concrete sentences."}},"required":["path","lesson"]}""",
+                readOnly = false
+            ),
+            entity(
+                INSTALL_SKILL_TOOL_NAME,
+                "Install a SKILL.md instruction pack as a real Aerodock skill, so it is loaded " +
+                    "into future conversations. Use this when the user gives you a skill file or " +
+                    "skill text and asks you to install it — pass the COMPLETE markdown (including " +
+                    "the --- name/description frontmatter) in 'markdown', or pass 'path' for a " +
+                    "SKILL.md already in the workspace. Installing a skill with the same name " +
+                    "updates the existing one. The user approves every install.",
+                """{"type":"object","properties":{"markdown":{"type":"string","description":"Complete SKILL.md content including YAML frontmatter (name + description)."},"path":{"type":"string","description":"Optional workspace path to a SKILL.md file, instead of markdown."}}}""",
                 readOnly = false
             ),
             entity(

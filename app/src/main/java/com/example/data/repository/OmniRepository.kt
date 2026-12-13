@@ -2903,6 +2903,8 @@ class OmniRepository(
             executeUpdatePlan(conversationId, argumentsJson)
         } else if (toolName == com.example.data.workspace.WorkspaceTools.READ_URL_TOOL_NAME) {
             com.example.data.workspace.WorkspaceWeb.execute(okHttpClient, argumentsJson)
+        } else if (toolName == com.example.data.workspace.WorkspaceTools.INSTALL_SKILL_TOOL_NAME) {
+            executeInstallSkill(argumentsJson)
         } else if (toolName == com.example.data.workspace.WorkspaceTools.FETCH_PAGE_TOOL_NAME) {
             com.example.data.workspace.WorkspacePageReader.execute(context, argumentsJson)
         } else if (com.example.data.workspace.WorkspaceGit.isGitTool(toolName)) {
@@ -2931,6 +2933,43 @@ class OmniRepository(
         )
         dao.insertToolCallLog(logEntity)
         logEntity
+    }
+
+    // ---- install_skill workspace tool ---------------------------------------
+    // The model installs a SKILL.md the user handed it in chat (markdown arg)
+    // or one already in the workspace (path arg). Same parser + table as the
+    // Skills screen import buttons; same name updates in place.
+
+    private suspend fun executeInstallSkill(argumentsJson: String): Pair<String, Boolean> {
+        val args = runCatching { org.json.JSONObject(argumentsJson) }.getOrNull()
+            ?: return "Error: install_skill arguments were not valid JSON." to false
+        val path = args.optString("path").trim()
+        val markdown = args.optString("markdown").trim().ifBlank {
+            if (path.isBlank()) ""
+            else {
+                val root = java.io.File(context.filesDir, "workspace").canonicalFile
+                val file = java.io.File(root, path).canonicalFile
+                if (!file.path.startsWith(root.path)) {
+                    return "Error: path escapes the workspace." to false
+                }
+                if (!file.isFile) return "Error: no file at workspace path '$path'." to false
+                file.readText()
+            }
+        }
+        if (markdown.isBlank()) {
+            return "Error: install_skill needs 'markdown' (complete SKILL.md text) or 'path' (workspace SKILL.md)." to false
+        }
+        val parsed = SkillMarkdownParser.parseSkillMarkdown(markdown)
+        val existing = dao.getSkillsOnce().firstOrNull { it.name.equals(parsed.name, ignoreCase = true) }
+        val skill = saveSkillFromMarkdown(
+            existingId = existing?.id,
+            rawMarkdown = markdown,
+            sourceUrl = if (path.isNotBlank()) "workspace:$path" else "chat_install",
+            isEnabled = existing?.isEnabled ?: true
+        )
+        val verb = if (existing != null) "Updated" else "Installed"
+        return "$verb skill '${skill.name}' (~${skill.estimatedTokens} tokens, enabled=${skill.isEnabled}). " +
+            "It will load into future conversations from the Skills list." to true
     }
 
     // ---- Conversation plans (the update_plan workspace tool) -----------------
