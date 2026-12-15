@@ -2913,8 +2913,29 @@ class OmniRepository(
                 ?.trim()?.takeIf { it.isNotEmpty() }
             com.example.data.workspace.WorkspaceGit.execute(root, okHttpClient, token, toolName, argumentsJson)
         } else {
-            val root = java.io.File(context.filesDir, "workspace")
-            com.example.data.workspace.WorkspaceTools.execute(root, toolName, argumentsJson)
+            // Read tools also reach repos cloned from the Git Clone screen,
+            // which live in filesDir/cloned_repos — outside the workspace
+            // root, so list/read/search could never see them. A path starting
+            // "cloned_repos/" runs against that folder with the prefix
+            // stripped; resolveInside still blocks escaping it. Reads only:
+            // writes keep the workspace root, where the approval sheet rules.
+            val readToolNames = setOf(
+                com.example.data.workspace.WorkspaceTools.LIST_FILES_TOOL_NAME,
+                com.example.data.workspace.WorkspaceTools.READ_FILE_TOOL_NAME,
+                com.example.data.workspace.WorkspaceTools.SEARCH_FILES_TOOL_NAME
+            )
+            val argsObj = runCatching { org.json.JSONObject(argumentsJson.ifBlank { "{}" }) }.getOrNull()
+            val rawPath = argsObj?.optString("path")?.trim().orEmpty()
+            if (toolName in readToolNames && argsObj != null &&
+                (rawPath == "cloned_repos" || rawPath.startsWith("cloned_repos/"))
+            ) {
+                argsObj.put("path", rawPath.removePrefix("cloned_repos").trimStart('/'))
+                val clonedRoot = java.io.File(context.filesDir, "cloned_repos")
+                com.example.data.workspace.WorkspaceTools.execute(clonedRoot, toolName, argsObj.toString())
+            } else {
+                val root = java.io.File(context.filesDir, "workspace")
+                com.example.data.workspace.WorkspaceTools.execute(root, toolName, argumentsJson)
+            }
         }
         val durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
         val logEntity = ToolCallLogEntity(

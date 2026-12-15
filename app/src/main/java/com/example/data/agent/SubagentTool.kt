@@ -177,10 +177,26 @@ object SubagentTool {
         return if (oneLine.length <= 60) oneLine else oneLine.take(57) + "…"
     }
 
-    fun buildSystemPrompt(role: String?): String = buildString {
+    fun buildSystemPrompt(role: String?, toolNames: Collection<String> = emptyList()): String = buildString {
         appendLine("You are a subagent inside the Aerodock app, working for the main assistant.")
         if (!role.isNullOrBlank()) {
             appendLine("Your role: ${role.trim()}")
+        }
+        // Name the file tools explicitly: weak/free models given only tool
+        // schemas often claim they have no filesystem access instead of
+        // calling list_files (seen 2026-12-15, Ergo 1.0 audit subagent).
+        if ("list_files" in toolNames) {
+            appendLine(
+                "You DO have read-only access to the on-device project workspace through " +
+                    "your tools: list_files (see the project tree), read_file (read a file) " +
+                    "and search_files (find text across files, returns file:line matches). " +
+                    "Paths are relative to the workspace root; cloned projects are folders " +
+                    "there, and repos cloned from the Git Clone screen are under " +
+                    "cloned_repos/<repo>. When a task mentions a project, workspace or " +
+                    "cloned repo, call list_files first to find it — never claim you have " +
+                    "no filesystem access without trying list_files. You have no shell " +
+                    "and cannot write files; reads are all you need for inspection tasks."
+            )
         }
         appendLine("Complete the task in the user message and finish with one clear, complete final answer. Only that final answer is passed back to the main assistant — it never sees your intermediate steps or tool calls, so include everything that matters in the final answer.")
         append("Tools that need user approval are not available to you, and you cannot ask the user or the main assistant questions. Work with what you have, stay on the task, and state any limits plainly in your final answer.")

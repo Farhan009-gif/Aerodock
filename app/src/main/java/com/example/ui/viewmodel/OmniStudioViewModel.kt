@@ -4643,19 +4643,23 @@ class OmniStudioViewModel(
             val subModelId = plan.modelId
             val timedResult = try {
                 withTimeoutOrNull(com.example.data.agent.SubagentTool.TIMEOUT_MS) {
+                    // Offer tools regardless of the descriptor's function-calling
+                    // flag: free routes often report it wrong, and the text-call
+                    // parser below recovers <tool_call> replies. Gating on the
+                    // flag left such subagents with no tools at all, so they
+                    // reported having no filesystem access.
                     val subToolDefinitions: List<McpToolDefinition> =
-                        if (subDescriptor.supportsFunctionCalling) {
-                            com.example.data.provider.PromptCacheManager.sortToolsDeterministically(
-                                plan.toolTriples.map { it.third }
-                            )
-                        } else {
-                            emptyList()
-                        }
+                        com.example.data.provider.PromptCacheManager.sortToolsDeterministically(
+                            plan.toolTriples.map { it.third }
+                        )
                     val subToolLookup = plan.toolTriples.associateBy { it.third.toolName }
                     // Same live clock + truth instruction as the main chat; the
                     // live-tools sentence applies only if this run was actually
                     // offered a Live Info tool.
-                    val subSystemPrompt = com.example.data.agent.SubagentTool.buildSystemPrompt(subRequest.role) +
+                    val subSystemPrompt = com.example.data.agent.SubagentTool.buildSystemPrompt(
+                        subRequest.role,
+                        subToolDefinitions.map { it.toolName }
+                    ) +
                         "\n\n" + liveContextBlock(
                             liveToolsOffered = subToolDefinitions.any {
                                 com.example.data.mcp.LiveInfoToolsService.isLiveInfoTool(it.toolName)

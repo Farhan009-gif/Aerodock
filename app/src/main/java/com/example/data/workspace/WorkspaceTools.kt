@@ -22,9 +22,9 @@ import java.io.File
  * the approval sheet before any write runs (the run_code rule: a model never
  * changes files silently). Every path is relative to the workspace root and
  * canonicalised, so a call cannot escape the folder with ".." or an absolute
- * path. Subagents do not inherit these tools in this step — the parent loop
- * is the only executor, so the approval sheet always has a user in front of
- * it. Identity and schemas live here; execution is a plain function over a
+ * path. Subagents inherit the READ tools only (see isSubagentSafeTool);
+ * writes stay in the parent loop, so the approval sheet always has a user
+ * in front of it. Identity and schemas live here; execution is a plain function over a
  * root [File], and logging lives in OmniRepository next to the other
  * built-in executors.
  */

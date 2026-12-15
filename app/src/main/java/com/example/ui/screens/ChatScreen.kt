@@ -144,7 +144,45 @@ private sealed class ThreadDisplayItem {
     data class ComparisonRow(val groupId: String, val responses: List<MessageEntity>) : ThreadDisplayItem() {
         override val key: String = "cmp_$groupId"
     }
+    // Compact one-line stand-in for a background subagent result message; the full
+    // result text lives in the Subagents tab, not inline in the main chat.
+    data class SubagentIndicator(val message: MessageEntity) : ThreadDisplayItem() {
+        override val key: String = "subagent_${message.id}"
+    }
 }
+
+/** Background/chain subagent outcomes are stored as assistant messages whose content
+ *  starts with one of these prefixes (see postBackgroundResultMessage in the
+ *  ViewModel). Storage is unchanged; the chat renders them as a compact indicator
+ *  and the Subagents tab shows the full text. */
+private fun isSubagentResultMessage(message: MessageEntity): Boolean =
+    message.role.equals("ASSISTANT", ignoreCase = true) &&
+        (message.content.startsWith("Subagent result — ") ||
+            message.content.startsWith("Subagent failed — "))
+
+private fun subagentResultLabel(message: MessageEntity): String =
+    message.content.lineSequence().firstOrNull()
+        ?.removePrefix("Subagent result — ")
+        ?.removePrefix("Subagent failed — ")
+        ?.trim()
+        ?.ifBlank { "Subagent" }
+        ?: "Subagent"
+
+private fun subagentResultBody(message: MessageEntity): String =
+    message.content.substringAfter("\n\n", message.content).trim()
+
+/** One row in the Subagents tab, merged from result messages, foreground spawn
+ *  tool-call logs, and live background jobs. */
+private data class SubagentTabEntry(
+    val id: String,
+    val title: String,
+    val statusLabel: String,
+    val modelId: String?,
+    val resultText: String,
+    val createdAt: Long,
+    val isFailed: Boolean = false,
+    val isRunning: Boolean = false
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -653,15 +691,46 @@ fun ChatWorkspaceScreen(
 
     // Subagent Model Bottom Sheet (which model background/foreground spawns run on)
     if (showSubagentModelSheet) {
-        val subagentModelOptions = remember(models, activeConversation) {
+        var subagentModelSearch by rememberSaveable { mutableStateOf("") }
+        val subagentModelOptions = remember(models, activeConversation, subagentModelSearch) {
+            val query = subagentModelSearch.trim()
             models.filter { it.providerInstanceId == activeConversation?.providerInstanceId }
                 .distinctBy { it.modelId }
+                .filter { descriptor ->
+                    query.isBlank() ||
+                        descriptor.displayName.contains(query, ignoreCase = true) ||
+                        descriptor.modelId.contains(query, ignoreCase = true)
+                }
         }
         MinimalSheet(
             onDismiss = { showSubagentModelSheet = false },
             title = "Subagent model",
             modifier = Modifier.testTag("chat_subagent_model_bottom_sheet")
         ) {
+            OutlinedTextField(
+                value = subagentModelSearch,
+                onValueChange = { subagentModelSearch = it },
+                placeholder = {
+                    Text(
+                        "Search models…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = LucideIcons.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("subagent_model_search")
+            )
             MinimalToolRow(
                 icon = LucideIcons.Sparkles,
                 title = "Same as chat",
@@ -687,6 +756,14 @@ fun ChatWorkspaceScreen(
                         testTag = "subagent_model_option"
                     )
                 }
+            }
+            if (subagentModelOptions.isEmpty()) {
+                Text(
+                    "No models match \"${subagentModelSearch.trim()}\"",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
             }
         }
     }
@@ -1145,6 +1222,9 @@ private fun MinimalChatCanvas(
                     idx++
                 }
                 result.add(ThreadDisplayItem.ComparisonRow(groupId, group))
+            } else if (isSubagentResultMessage(current)) {
+                result.add(ThreadDisplayItem.SubagentIndicator(current))
+                idx++
             } else {
                 result.add(ThreadDisplayItem.SingleMessage(current))
                 idx++
@@ -1409,6 +1489,114 @@ private fun MinimalChatCanvas(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp)
                 )
+            }
+        }
+
+        // Subagents tab: subagent results collect here instead of dumping full
+        // result text into the main chat. Entries merge the durable records that
+        // already exist — background/chain result messages and foreground spawn
+        // tool-call logs — plus live background jobs. No storage change.
+        var showSubagentsTab by rememberSaveable(activeConversation?.id) { mutableStateOf(false) }
+        val subagentTabEntries = remember(
+            messages,
+            conversationToolLogs,
+            uiState.backgroundSubagentJobs,
+            activeConversation?.id,
+            uiState.subagentModelId
+        ) {
+            val entries = mutableListOf<SubagentTabEntry>()
+            messages.filter { isSubagentResultMessage(it) }.forEach { msg ->
+                val failed = msg.content.startsWith("Subagent failed — ")
+                entries.add(
+                    SubagentTabEntry(
+                        id = "msg_${msg.id}",
+                        title = subagentResultLabel(msg),
+                        statusLabel = if (failed) "Failed" else "Done",
+                        modelId = msg.modelId.ifBlank { null },
+                        resultText = subagentResultBody(msg),
+                        createdAt = msg.createdAt,
+                        isFailed = failed
+                    )
+                )
+            }
+            // Foreground spawns have no result message; their tool-call log is the
+            // record. Background/chain logs are skipped here — their result
+            // message above already represents the run, so no duplicates.
+            conversationToolLogs.filter { log ->
+                log.serverId == com.example.data.agent.SubagentTool.SUBAGENT_SERVER_ID &&
+                    log.toolName == com.example.data.agent.SubagentTool.SPAWN_SUBAGENT_TOOL_NAME &&
+                    !com.example.data.agent.SubagentTool.parseRequest(log.argumentsJson).background
+            }.forEach { log ->
+                val request = com.example.data.agent.SubagentTool.parseRequest(log.argumentsJson)
+                entries.add(
+                    SubagentTabEntry(
+                        id = "log_${log.id}",
+                        title = request.role?.let { role ->
+                            "$role · " + com.example.data.agent.SubagentTool.taskLabel(request.task)
+                        } ?: com.example.data.agent.SubagentTool.taskLabel(request.task),
+                        statusLabel = if (log.isSuccess) "Done" else "Failed",
+                        modelId = request.model ?: uiState.subagentModelId.ifBlank { activeModelName },
+                        resultText = log.resultText,
+                        createdAt = log.createdAt,
+                        isFailed = !log.isSuccess
+                    )
+                )
+            }
+            uiState.backgroundSubagentJobs.filter { job ->
+                job.conversationId == activeConversation?.id &&
+                    (job.status == com.example.ui.viewmodel.BackgroundSubagentStatus.RUNNING ||
+                        job.status == com.example.ui.viewmodel.BackgroundSubagentStatus.CANCELLED)
+            }.forEach { job ->
+                val running = job.status == com.example.ui.viewmodel.BackgroundSubagentStatus.RUNNING
+                entries.add(
+                    SubagentTabEntry(
+                        id = "job_${job.id}",
+                        title = job.taskLabel,
+                        statusLabel = if (running) "Working" else "Cancelled",
+                        modelId = uiState.subagentModelId.ifBlank { activeModelName },
+                        resultText = "",
+                        createdAt = if (running) Long.MAX_VALUE else 0L,
+                        isRunning = running
+                    )
+                )
+            }
+            entries.sortedWith(
+                compareByDescending<SubagentTabEntry> { it.isRunning }
+                    .thenByDescending { it.createdAt }
+            )
+        }
+        if (subagentTabEntries.isNotEmpty() || showSubagentsTab) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("chat_subagents_tab_bar"),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Row(modifier = Modifier.padding(3.dp)) {
+                        MinimalChip(
+                            label = "Chat",
+                            selected = !showSubagentsTab,
+                            onClick = { showSubagentsTab = false },
+                            testTag = "chat_tab_chat"
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        MinimalChip(
+                            label = if (subagentTabEntries.isEmpty()) {
+                                "Subagents"
+                            } else {
+                                "Subagents (${subagentTabEntries.size})"
+                            },
+                            selected = showSubagentsTab,
+                            onClick = { showSubagentsTab = true },
+                            testTag = "chat_tab_subagents"
+                        )
+                    }
+                }
             }
         }
 
@@ -1703,13 +1891,20 @@ private fun MinimalChatCanvas(
             }
         }
 
-        // 4. Main Chat Area: Empty state OR minimal message stream
+        // 4. Main Chat Area: Empty state OR minimal message stream.
+        // The Subagents tab replaces the message stream in the same space;
+        // the composer below stays available either way.
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-            if (threadItems.isEmpty()) {
+            if (showSubagentsTab) {
+                SubagentsTabContent(
+                    entries = subagentTabEntries,
+                    onCopiedToast = onCopiedToast
+                )
+            } else if (threadItems.isEmpty()) {
                 MinimalEmptyChatState(
                     onPickSuggestion = { prompt ->
                         onDraftChange(prompt)
@@ -1751,7 +1946,17 @@ private fun MinimalChatCanvas(
                                     onRunCodeBlock = { lang, code ->
                                         onRunCodeBlock(lang, code, msg.id)
                                     },
-                                    onOpenHtmlPreview = onOpenHtmlPreview
+                                    onOpenHtmlPreview = onOpenHtmlPreview,
+                                    onOpenSubagentsTab = { showSubagentsTab = true }
+                                )
+                            }
+
+                            is ThreadDisplayItem.SubagentIndicator -> {
+                                val msg = item.message
+                                SubagentFinishedIndicator(
+                                    label = subagentResultLabel(msg),
+                                    failed = msg.content.startsWith("Subagent failed — "),
+                                    onClick = { showSubagentsTab = true }
                                 )
                             }
 
@@ -2009,6 +2214,15 @@ private fun MinimalChatCanvas(
                         modifier = Modifier.weight(1f)
                     )
                     Text(
+                        text = "View",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clickable { showSubagentsTab = true }
+                            .testTag("chat_background_subagents_view")
+                    )
+                    Text(
                         text = "Cancel",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.error,
@@ -2114,6 +2328,217 @@ private fun MinimalChatCanvas(
             onQueue = onQueueMessage,
             queuedCount = queuedForConversation.size
         )
+    }
+}
+
+/** Compact one-line stand-in for a subagent run in the main chat. Tapping it
+ *  switches to the Subagents tab where the full result lives. */
+@Composable
+private fun SubagentFinishedIndicator(
+    label: String,
+    failed: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f),
+        border = BorderStroke(
+            1.dp,
+            if (failed) CoralError.copy(alpha = 0.5f)
+            else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("subagent_finished_indicator")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = if (failed) "✕ Subagent failed — $label" else "✓ Subagent finished — $label",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (failed) CoralError else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = "View ›",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+/** The Subagents tab: every subagent run of this conversation, newest first,
+ *  with status, model and its full result (tap a long result to expand it). */
+@Composable
+private fun SubagentsTabContent(
+    entries: List<SubagentTabEntry>,
+    onCopiedToast: (String) -> Unit
+) {
+    if (entries.isEmpty()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 28.dp)
+                .testTag("subagents_tab_empty"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = "No subagents yet",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "When the model delegates work to a subagent, its result will collect here instead of filling the chat.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        }
+        return
+    }
+    LazyColumn(
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("subagents_tab_list")
+    ) {
+        items(entries, key = { it.id }) { entry ->
+            SubagentTabEntryCard(entry = entry, onCopiedToast = onCopiedToast)
+        }
+    }
+}
+
+@Composable
+private fun SubagentTabEntryCard(
+    entry: SubagentTabEntry,
+    onCopiedToast: (String) -> Unit
+) {
+    var expanded by rememberSaveable(entry.id) { mutableStateOf(false) }
+    val isLong = entry.resultText.length > 500 ||
+        entry.resultText.count { it == '\n' } > 8
+    MinimalCard(
+        borderColor = when {
+            entry.isFailed -> CoralError.copy(alpha = 0.45f)
+            entry.isRunning -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+        },
+        contentPadding = PaddingValues(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("subagent_tab_entry_${entry.id}")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (entry.isRunning) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(12.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Text(
+                    text = entry.title,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = when {
+                        entry.isFailed -> CoralError.copy(alpha = 0.14f)
+                        entry.isRunning -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        else -> MaterialTheme.colorScheme.surfaceVariant
+                    }
+                ) {
+                    Text(
+                        text = entry.statusLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = when {
+                            entry.isFailed -> CoralError
+                            entry.isRunning -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            if (!entry.modelId.isNullOrBlank()) {
+                Text(
+                    text = entry.modelId.substringAfterLast("/"),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonospaceFontFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            when {
+                entry.isRunning -> Text(
+                    text = "Working in the background — the result will appear here when it finishes.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                entry.resultText.isBlank() -> Text(
+                    text = "No result.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                isLong && !expanded -> {
+                    Text(
+                        text = entry.resultText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 8,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Show full result",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clickable { expanded = true }
+                            .padding(vertical = 2.dp)
+                            .testTag("subagent_tab_expand_${entry.id}")
+                    )
+                }
+                else -> {
+                    com.example.ui.components.RunwayRichMarkdownRenderer(
+                        content = entry.resultText,
+                        isStreaming = false,
+                        onCopiedToast = onCopiedToast,
+                        onRunCodeBlock = null
+                    )
+                    if (isLong) {
+                        Text(
+                            text = "Show less",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clickable { expanded = false }
+                                .padding(vertical = 2.dp)
+                                .testTag("subagent_tab_collapse_${entry.id}")
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2340,7 +2765,8 @@ private fun MinimalChatMessageItem(
     onCopiedToast: (String) -> Unit,
     onPushToGitHub: (title: String, fileName: String, content: String) -> Unit,
     onRunCodeBlock: ((language: String, code: String) -> Unit)? = null,
-    onOpenHtmlPreview: ((htmlDocument: String, title: String) -> Unit)? = null
+    onOpenHtmlPreview: ((htmlDocument: String, title: String) -> Unit)? = null,
+    onOpenSubagentsTab: () -> Unit = {}
 ) {
     val clipboard = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
@@ -2494,8 +2920,29 @@ private fun MinimalChatMessageItem(
                     )
                 }
 
-                if (toolLogs.isNotEmpty()) {
-                    toolLogs.forEach { log ->
+                // Subagent runs no longer render their full result inline: a
+                // foreground spawn shows a compact indicator here and the full
+                // result lives in the Subagents tab. Background/chain spawns get
+                // their indicator from the result message instead, so their log
+                // card is simply hidden to avoid a duplicate.
+                val foregroundSubagentLogs = toolLogs.filter { log ->
+                    log.serverId == com.example.data.agent.SubagentTool.SUBAGENT_SERVER_ID &&
+                        log.toolName == com.example.data.agent.SubagentTool.SPAWN_SUBAGENT_TOOL_NAME &&
+                        !com.example.data.agent.SubagentTool.parseRequest(log.argumentsJson).background
+                }
+                foregroundSubagentLogs.forEach { log ->
+                    val request = com.example.data.agent.SubagentTool.parseRequest(log.argumentsJson)
+                    SubagentFinishedIndicator(
+                        label = com.example.data.agent.SubagentTool.taskLabel(request.task),
+                        failed = !log.isSuccess,
+                        onClick = onOpenSubagentsTab
+                    )
+                }
+                val visibleToolLogs = toolLogs.filter { log ->
+                    log.serverId != com.example.data.agent.SubagentTool.SUBAGENT_SERVER_ID
+                }
+                if (visibleToolLogs.isNotEmpty()) {
+                    visibleToolLogs.forEach { log ->
                         CollapsibleToolCallCard(
                             log = log,
                             onOpenHtmlPreview = onOpenHtmlPreview
