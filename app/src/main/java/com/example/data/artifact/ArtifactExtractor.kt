@@ -115,7 +115,7 @@ object ArtifactExtractor {
                     ?.trimStart('#', ' ')?.trim()
             ArtifactKind.CSV ->
                 content.lineSequence().firstOrNull()?.split(',')?.firstOrNull()
-                    ?.trim().trim('"').takeIf { it.isNotBlank() }?.let { "$it table" }
+                    ?.trim()?.trim('"').takeIf { it.isNotBlank() }?.let { "$it table" }
             else -> null
         }
         val label = when (kind) {
