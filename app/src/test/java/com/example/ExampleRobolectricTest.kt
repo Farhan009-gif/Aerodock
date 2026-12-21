@@ -18,10 +18,7 @@ import com.example.data.provider.ModelCapabilityRegistry
 import com.example.data.provider.OpenAICompatibleProvider
 import com.example.data.provider.ReplicateProvider
 import com.example.data.security.TinkSecretVault
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -66,28 +63,27 @@ class ExampleRobolectricTest {
         }
     }
 
-    /** ProvidersViewModel whose init seeding/collectors are cancelled: the
-     *  tests drive loadInitialState/saveApiKeyAwait directly, and the init
-     *  launches (preset seeding, localhost server, observeProviders ->
-     *  refreshMaskedKeys) only race the assertions and leak collectors. */
+    /** ProvidersViewModel with init seeding/collectors never launched
+     *  (autoInitialize=false): the tests drive loadInitialState/
+     *  saveApiKeyAwait directly, and the init launches (preset seeding,
+     *  localhost server, observeProviders -> refreshMaskedKeys) only race
+     *  the assertions and leak collectors. Cancelling a scope after
+     *  construction instead raced the seeding launch's DataStore edits
+     *  and hung saveApiKeyAwait for the full harness timeout. */
     private fun providersViewModelWithoutInitCollectors(
         repo: com.example.data.repository.OmniRepository,
         vault: TinkSecretVault,
         dao: com.example.data.local.OmniDao
-    ): com.example.ui.viewmodel.ProvidersViewModel {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val vm = com.example.ui.viewmodel.ProvidersViewModel(
-            repo, vault, dao, coroutineScopeOverride = scope
+    ): com.example.ui.viewmodel.ProvidersViewModel =
+        com.example.ui.viewmodel.ProvidersViewModel(
+            repo, vault, dao, autoInitialize = false
         )
-        scope.cancel()
-        return vm
-    }
 
     @Test
     fun `read string from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
-        assertEquals("Runway", appName)
+        assertEquals("Aerodock", appName)
     }
 
     @Test

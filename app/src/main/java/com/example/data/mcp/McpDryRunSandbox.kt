@@ -1,5 +1,6 @@
 package com.example.data.mcp
 
+import com.example.data.json.StrictJson
 import com.example.data.local.McpServerEntity
 import com.example.data.local.McpToolEntity
 import org.json.JSONArray
@@ -97,10 +98,18 @@ object McpDryRunSandbox {
         if (trimmed.isEmpty()) {
             return McpArgumentsValidation(false, "Arguments are empty — type a JSON object, e.g. {}.")
         }
+        // org.json alone would call "{owner: farhan}" valid (unquoted keys
+        // and values); check the strict grammar first.
+        if (!StrictJson.isValid(trimmed)) {
+            return McpArgumentsValidation(
+                false,
+                "Not valid JSON: check brackets, quotes and commas."
+            )
+        }
         val parsed = runCatching { JSONObject(trimmed) }.getOrElse {
             return McpArgumentsValidation(
                 false,
-                "Not valid JSON: ${it.message ?: "check brackets, quotes and commas."}"
+                "Not valid JSON: ${it.message ?: "arguments must be a JSON object."}"
             )
         }
 

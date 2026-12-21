@@ -54,23 +54,39 @@ class ProvidersViewModel(
     private val repository: OmniRepository,
     private val secretVault: TinkSecretVault,
     private val dao: OmniDao,
-    private val coroutineScopeOverride: kotlinx.coroutines.CoroutineScope? = null
+    // autoInitialize=false (unit tests) must not spawn the init seeding /
+    // localhost server / infinite collectors below. Tests drive
+    // loadInitialState/saveApiKeyAwait directly. Do NOT instead cancel a
+    // scope after construction: the init launch may already be inside
+    // ensureDefaultPresetsSeeded's DataStore edits, and cancelling a
+    // DataStore edit mid-flight can leave later edits queued forever
+    // (providersViewModel test hung the full 180s harness timeout that
+    // way). Production always uses the default (true).
+    private val autoInitialize: Boolean = true
 ) : ViewModel() {
 
     private val scope: kotlinx.coroutines.CoroutineScope
-        get() = coroutineScopeOverride ?: viewModelScope
+        get() = viewModelScope
 
     private val _uiState = MutableStateFlow(ProvidersUiState())
     val uiState: StateFlow<ProvidersUiState> = _uiState.asStateFlow()
 
     val providers: StateFlow<List<ProviderInstanceEntity>> = dao.observeProviders()
-        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+        .stateIn(
+            scope,
+            if (autoInitialize) SharingStarted.Eagerly else SharingStarted.Lazily,
+            emptyList()
+        )
 
     val models: StateFlow<List<ModelDescriptorEntity>> = dao.observeModels()
-        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+        .stateIn(
+            scope,
+            if (autoInitialize) SharingStarted.Eagerly else SharingStarted.Lazily,
+            emptyList()
+        )
 
     init {
-        scope.launch {
+        if (autoInitialize) scope.launch {
             repository.ensureDefaultPresetsSeeded()
             EmbeddedOmniRouteServer.startServer(20128)
             loadInitialState()
@@ -80,17 +96,17 @@ class ProvidersViewModel(
                 refreshMaskedKeys(provs)
             }
         }
-        scope.launch {
+        if (autoInitialize) scope.launch {
             dao.observeModels().collect { mods ->
                 _uiState.update { it.copy(models = mods) }
             }
         }
-        scope.launch {
+        if (autoInitialize) scope.launch {
             EmbeddedOmniRouteServer.statusFlow.collect { st ->
                 _uiState.update { it.copy(localhostServerStatus = st) }
             }
         }
-        scope.launch {
+        if (autoInitialize) scope.launch {
             EmbeddedOmniRouteServer.combosFlow.collect { combos ->
                 _uiState.update { it.copy(omniRouteCombos = combos) }
             }

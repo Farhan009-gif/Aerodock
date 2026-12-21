@@ -433,11 +433,13 @@ class RunwaySevenFeaturesUnitTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun `smart context trimming triggers at 60 percent of context window with 32000 default and keeps last 6 turns`() = runBlocking {
-        // Default context window when unknown is 32,000 -> 60% threshold is 19,200 tokens
-        assertEquals(32_000, SmartContextTrimmer.resolveContextWindowTokens(null))
-        assertEquals(32_000, SmartContextTrimmer.resolveContextWindowTokens(0))
-        assertEquals(19_200, SmartContextTrimmer.calculateTrimmingThresholdTokens(null))
+    fun `smart context trimming triggers at 60 percent of context window with 8192 default and keeps last 6 turns`() = runBlocking {
+        // Default context window when unknown is 8,192 (small local servers;
+        // assuming 32,000 let long sessions snowball) -> 60% threshold is
+        // 4,915 tokens
+        assertEquals(8_192, SmartContextTrimmer.resolveContextWindowTokens(null))
+        assertEquals(8_192, SmartContextTrimmer.resolveContextWindowTokens(0))
+        assertEquals(4_915, SmartContextTrimmer.calculateTrimmingThresholdTokens(null))
         assertEquals(76_800, SmartContextTrimmer.calculateTrimmingThresholdTokens(128_000))
 
         // Build 10 turns (20 messages) whose total token estimate exceeds 60% of a 2,000-token test window (threshold = 1,200)
@@ -459,7 +461,14 @@ class RunwaySevenFeaturesUnitTest {
         )
 
         assertTrue(result.wasSummarised)
-        assertEquals("Concise summary of turns 1 to 4.", result.summaryText)
+        // Stored summary carries its coverage footer (8 older messages =
+        // turns 1-4) so later sends can reuse it incrementally; the footer
+        // is stripped before anything is sent to a model.
+        assertEquals(
+            "Concise summary of turns 1 to 4.\n\n" +
+                "[Summary covers the first 8 messages of this chat.]",
+            result.summaryText
+        )
         // Request messages = 1 summary message + last 6 turns (12 messages) = 13 messages
         assertEquals(13, result.requestMessages.size)
         assertTrue(result.requestMessages.first().content.contains("Concise summary of turns 1 to 4."))

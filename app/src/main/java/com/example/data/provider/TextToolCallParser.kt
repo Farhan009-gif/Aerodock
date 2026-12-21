@@ -56,6 +56,8 @@ object TextToolCallParser {
     // stripped from the visible reply once at least one call was recovered.
     private val STRAY_WRAPPER_REGEX =
         Regex("""</?[A-Za-z0-9_.\-]*:?(tool_call|function_calls)>""")
+    private val WRAPPER_TAG_REGEX =
+        Regex("""<(/?)([A-Za-z0-9_.\-]*:?(?:tool_call|function_calls))>""")
     private val FUNCTION_REGEX = Regex("""<function=([A-Za-z0-9_.\-]+)>""")
     private val PARAMETER_REGEX =
         Regex("""<parameter=([A-Za-z0-9_.\-]+)>(.*?)</parameter>""", RegexOption.DOT_MATCHES_ALL)
@@ -184,8 +186,15 @@ object TextToolCallParser {
         val cleaned = StringBuilder()
         var copiedUpTo = 0
         var searchFrom = 0
+        // An object inside an UNCLOSED <tool_call>/<function_calls> wrapper
+        // is not a bare call: the wrapper passes above already declined it,
+        // and unclosed blocks stay as plain text (the corrective-retry path
+        // handles them). Without this, the bare pass would recover exactly
+        // the call the wrapper pass rejected for being unclosed.
+        val unclosedWrapperStart = firstUnclosedWrapperStart(content)
         while (calls.size < limit) {
             val span = findBalancedObject(content, searchFrom) ?: break
+            if (unclosedWrapperStart != null && span.first > unclosedWrapperStart) break
             val call = parseCallObject(
                 content.substring(span.first, span.last + 1),
                 offeredToolNames,
@@ -203,6 +212,29 @@ object TextToolCallParser {
         if (calls.isEmpty()) return content to emptyList()
         cleaned.append(content, copiedUpTo, content.length)
         return cleaned.toString() to calls
+    }
+
+    /**
+     * Start index of the earliest wrapper opening tag that is never closed,
+     * or null when every wrapper is balanced. Everything after it is inside
+     * that unclosed block.
+     */
+    private fun firstUnclosedWrapperStart(content: String): Int? {
+        val open = mutableListOf<Pair<String, Int>>()
+        for (match in WRAPPER_TAG_REGEX.findAll(content)) {
+            val isClosing = match.groupValues[1] == "/"
+            val name = match.groupValues[2]
+            if (!isClosing) {
+                open.add(name to match.range.first)
+            } else {
+                val index = open.indexOfLast { it.first == name }
+                if (index >= 0) {
+                    // Pop the match and anything opened inside it.
+                    while (open.size > index) open.removeAt(open.lastIndex)
+                }
+            }
+        }
+        return open.firstOrNull()?.second
     }
 
     // String-aware scan for the next balanced {...} span at or after [from].

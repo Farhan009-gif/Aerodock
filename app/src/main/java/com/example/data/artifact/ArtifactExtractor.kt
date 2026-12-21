@@ -1,5 +1,6 @@
 package com.example.data.artifact
 
+import com.example.data.json.StrictJson
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -191,6 +192,11 @@ object JsonPrettyPrinter {
     fun prettyPrint(raw: String): Result {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return Result(raw, isValid = false, errorMessage = "Empty JSON.")
+        // org.json alone would call "{a:1}" valid (unquoted keys); check the
+        // strict grammar first so invalid JSON is actually flagged.
+        if (!StrictJson.isValid(trimmed)) {
+            return Result(raw, isValid = false, errorMessage = "Invalid JSON.")
+        }
         return runCatching {
             val pretty = when {
                 trimmed.startsWith("{") -> JSONObject(trimmed).toString(2)

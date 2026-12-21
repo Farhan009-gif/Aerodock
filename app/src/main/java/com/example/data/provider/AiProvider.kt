@@ -502,6 +502,19 @@ object ErrorNormalizer {
         }
 
         return when {
+            // 413 / TPM / RPM first: those bodies usually ALSO say "rate
+            // limit" ("Rate limit reached ... on tokens per min (TPM)"), so
+            // the generic wording branch below would swallow them and lose
+            // the switch-models guidance.
+            statusCode == 413 || hasTpmOrRpmIndicator(redactedBody) -> {
+                NormalizedAiError(
+                    category = ErrorCategory.RATE_LIMIT,
+                    title = "Rate Limited ($statusCode)",
+                    message = "The provider is rate-limited right now.",
+                    suggestedFix = "Wait or switch models.",
+                    details = detailLine
+                )
+            }
             lowerBody.contains("rate limit") || lowerBody.contains("rate_limit") ||
                 lowerBody.contains("too many requests") -> {
                 // Rate-limit wording beats the status code: some providers (e.g.
@@ -530,15 +543,6 @@ object ErrorNormalizer {
                     title = "Model Not Available (404)",
                     message = "This model isn't available on this provider.",
                     suggestedFix = "Pick another model.",
-                    details = detailLine
-                )
-            }
-            statusCode == 413 || hasTpmOrRpmIndicator(redactedBody) -> {
-                NormalizedAiError(
-                    category = ErrorCategory.RATE_LIMIT,
-                    title = "Rate Limited ($statusCode)",
-                    message = "The provider is rate-limited right now.",
-                    suggestedFix = "Wait or switch models.",
                     details = detailLine
                 )
             }
