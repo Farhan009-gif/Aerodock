@@ -18,7 +18,13 @@ import com.example.data.provider.ModelCapabilityRegistry
 import com.example.data.provider.OpenAICompatibleProvider
 import com.example.data.provider.ReplicateProvider
 import com.example.data.security.TinkSecretVault
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
@@ -33,6 +39,49 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class ExampleRobolectricTest {
+
+    /**
+     * Runs a Robolectric test body off the paused main looper with a real
+     * Main dispatcher and a timeout covering the WHOLE body (setup included).
+     *
+     * Why: Robolectric's paused looper parks every Dispatchers.Main resume
+     * (viewModelScope collectors, setThemeMode's DataStore edit, ...) while
+     * runBlocking occupies the test/main thread, so a suspension that needs
+     * the main thread never resumes and an inner withTimeout around only the
+     * execute call cannot bound setup (ViewModel construction,
+     * loadInitialState) at all. That hung
+     * omniAutopilotAgent_executesCompoundSingleCommandInRealTime_andSupportsUndo
+     * in CI for >14 minutes. On Dispatchers.Default with Main=Default, Room
+     * (query executor), DataStore (IO actor) and delay() all resume on real
+     * threads and the timeout actually fires.
+     */
+    private fun runBoundedTest(timeoutMs: Long = 180_000, block: suspend () -> Unit) {
+        Dispatchers.setMain(Dispatchers.Default)
+        try {
+            runBlocking(Dispatchers.Default) {
+                withTimeout(timeoutMs) { block() }
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    /** ProvidersViewModel whose init seeding/collectors are cancelled: the
+     *  tests drive loadInitialState/saveApiKeyAwait directly, and the init
+     *  launches (preset seeding, localhost server, observeProviders ->
+     *  refreshMaskedKeys) only race the assertions and leak collectors. */
+    private fun providersViewModelWithoutInitCollectors(
+        repo: com.example.data.repository.OmniRepository,
+        vault: TinkSecretVault,
+        dao: com.example.data.local.OmniDao
+    ): com.example.ui.viewmodel.ProvidersViewModel {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val vm = com.example.ui.viewmodel.ProvidersViewModel(
+            repo, vault, dao, coroutineScopeOverride = scope
+        )
+        scope.cancel()
+        return vm
+    }
 
     @Test
     fun `read string from context`() {
@@ -593,7 +642,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun providersViewModel_managesKeys_encryptsWithTink_andUpdatesUiState() = runBlocking {
+    fun providersViewModel_managesKeys_encryptsWithTink_andUpdatesUiState() = runBoundedTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, OmniDatabase::class.java)
             .allowMainThreadQueries()
@@ -612,7 +661,7 @@ class ExampleRobolectricTest {
         )
         dao.upsertProvider(openAiProv)
 
-        val vm = com.example.ui.viewmodel.ProvidersViewModel(repo, vault, dao)
+        val vm = providersViewModelWithoutInitCollectors(repo, vault, dao)
         vm.loadInitialState()
 
         // 1. Initial State has default providers populated
@@ -772,7 +821,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun omniAutopilotAgent_executesCompoundSingleCommandInRealTime_andSupportsUndo() = runBlocking {
+    fun omniAutopilotAgent_executesCompoundSingleCommandInRealTime_andSupportsUndo() = runBoundedTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, OmniDatabase::class.java)
             .allowMainThreadQueries()
@@ -794,7 +843,7 @@ class ExampleRobolectricTest {
         dao.upsertProvider(openAiProv)
 
         val studioVm = com.example.ui.viewmodel.OmniStudioViewModel(repo, dao, autoInitialize = false)
-        val providersVm = com.example.ui.viewmodel.ProvidersViewModel(repo, vault, dao)
+        val providersVm = providersViewModelWithoutInitCollectors(repo, vault, dao)
         providersVm.loadInitialState()
 
         val engine = studioVm.autopilotEngine
@@ -809,15 +858,12 @@ class ExampleRobolectricTest {
         val parsedActions = engine.parseNaturalLanguageCommand(compoundCommand)
         assertTrue("Should decompose compound command into multiple atomic actions", parsedActions.size >= 5)
 
-        // Bounded: a deadlock here must fail this test with a stack trace,
-        // not hang until the whole Gradle test task is killed.
-        val record = withTimeout(240_000) {
-            engine.executeCommandInRealTime(
-                rawCommand = compoundCommand,
-                studioViewModel = studioVm,
-                providersViewModel = providersVm
-            )
-        }
+        // Bounded by runBoundedTest's whole-body timeout (setup included).
+        val record = engine.executeCommandInRealTime(
+            rawCommand = compoundCommand,
+            studioViewModel = studioVm,
+            providersViewModel = providersVm
+        )
 
         assertTrue("Execution record should contain steps", record.steps.isNotEmpty())
         assertEquals("LIGHT", studioVm.uiState.value.themeMode)
@@ -850,7 +896,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun omniRouteGateway_supportsVideoGenerationModelsAndCustomCombos() = runBlocking {
+    fun omniRouteGateway_supportsVideoGenerationModelsAndCustomCombos() = runBoundedTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, OmniDatabase::class.java)
             .allowMainThreadQueries()
@@ -919,7 +965,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun chatAndModels_supportCustomCombosAndMultiModelRouting() = runBlocking {
+    fun chatAndModels_supportCustomCombosAndMultiModelRouting() = runBoundedTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, OmniDatabase::class.java)
             .allowMainThreadQueries()

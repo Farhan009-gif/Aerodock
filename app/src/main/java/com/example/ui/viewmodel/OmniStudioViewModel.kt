@@ -602,106 +602,111 @@ class OmniStudioViewModel(
                     .isAutoInjectEnabled(repository.appContext)
             )
         }
-        viewModelScope.launch {
-            voiceManager.isListening.collect { listening ->
-                _uiState.update { it.copy(isVoiceListening = listening) }
-            }
-        }
-        // isStreaming true -> false is the one signal every turn end shares
-        // (finished, errored or stopped): hand the turn to the send queue.
-        viewModelScope.launch {
-            var wasStreaming = false
-            _uiState.collect { state ->
-                if (wasStreaming && !state.isStreaming) drainQueuedMessage()
-                wasStreaming = state.isStreaming
-            }
-        }
-        viewModelScope.launch {
-            combine(
-                repository.secretVault.readRepliesAloudFlow,
-                repository.secretVault.providerSpendingLimitsJsonFlow,
-                repository.secretVault.hasSeenFileAttachmentNoticeFlow,
-                repository.secretVault.javaRunnerUrlFlow
-            ) { readAloud, limitsJson, seenNotice, javaUrl ->
-                 listOf(
-                    readAloud,
-                    com.example.data.provider.ProviderSpendingLimitEvaluator.parseLimitsJson(limitsJson),
-                    seenNotice,
-                    javaUrl
-                )
-            }.collect { values ->
-                val readAloud = values[0] as Boolean
-                @Suppress("UNCHECKED_CAST")
-                val limitsMap = values[1] as Map<String, Double>
-                val seenNotice = values[2] as Boolean
-                val javaUrl = values[3] as String
-                val maskedJavaKey = repository.secretVault.getMaskedJavaRunnerKey()
-                _uiState.update { state ->
-                    state.copy(
-                        readRepliesAloud = readAloud,
-                        providerMonthlyLimitsUsd = limitsMap,
-                        hasSeenFileAttachmentNotice = seenNotice,
-                        javaRunnerUrl = javaUrl,
-                        maskedJavaRunnerKey = maskedJavaKey
-                    )
-                }
-            }
-        }
-        viewModelScope.launch {
-            combine(
-                repository.secretVault.liveInfoWebSearchEnabledFlow,
-                repository.secretVault.liveInfoNewsHeadlinesEnabledFlow,
-                repository.secretVault.liveInfoMaxSearchesPerMessageFlow,
-                repository.secretVault.liveInfoRssFeedsJsonFlow
-            ) { webEnabled, newsEnabled, maxSearches, feedsJson ->
-                Tuple4(
-                    webEnabled,
-                    newsEnabled,
-                    maxSearches,
-                    com.example.data.mcp.LiveInfoToolsService.parseFeedsFromJson(feedsJson)
-                )
-            }.collect { (webEnabled, newsEnabled, maxSearches, feedsList) ->
-                _uiState.update { state ->
-                    state.copy(
-                        liveInfoWebSearchEnabled = webEnabled,
-                        liveInfoNewsHeadlinesEnabled = newsEnabled,
-                        liveInfoMaxSearchesPerMessage = maxSearches,
-                        liveInfoRssFeeds = feedsList
-                    )
-                }
-            }
-        }
-        viewModelScope.launch {
-            repository.secretVault.workModeFlow.collect { modeName ->
-                _uiState.update { state ->
-                    state.copy(
-                        workMode = runCatching { WorkMode.valueOf(modeName) }
-                            .getOrDefault(WorkMode.AUTO)
-                    )
-                }
-            }
-        }
-        viewModelScope.launch {
-            repository.secretVault.subagentModelIdFlow.collect { modelId ->
-                _uiState.update { state -> state.copy(subagentModelId = modelId) }
-            }
-        }
-        viewModelScope.launch {
-            combine(
-                repository.secretVault.runwayFallbackEnabledFlow,
-                repository.secretVault.runwayFallbackChainJsonFlow
-            ) { enabled, chainJson ->
-                enabled to com.example.data.provider.FailoverResolver.parseChainFromJson(chainJson)
-            }.collect { (enabled, chainList) ->
-                _uiState.update { state ->
-                    state.copy(
-                        providerFailoverEnabled = enabled,
-                        providerFailoverChain = chainList
-                    )
-                }
-            }
-        }
+        // autoInitialize=false (unit tests) must not spawn the infinite
+        // Main-dispatcher collectors below: under Robolectric's paused
+        // main looper their DataStore/Room subscriptions park forever and
+        // starve the test thread, hanging the autopilot compound-command
+        // test. Production always uses the default (true).
         if (autoInitialize) {
+            viewModelScope.launch {
+                voiceManager.isListening.collect { listening ->
+                    _uiState.update { it.copy(isVoiceListening = listening) }
+                }
+            }
+            // isStreaming true -> false is the one signal every turn end shares
+            // (finished, errored or stopped): hand the turn to the send queue.
+            viewModelScope.launch {
+                var wasStreaming = false
+                _uiState.collect { state ->
+                    if (wasStreaming && !state.isStreaming) drainQueuedMessage()
+                    wasStreaming = state.isStreaming
+                }
+            }
+            viewModelScope.launch {
+                combine(
+                    repository.secretVault.readRepliesAloudFlow,
+                    repository.secretVault.providerSpendingLimitsJsonFlow,
+                    repository.secretVault.hasSeenFileAttachmentNoticeFlow,
+                    repository.secretVault.javaRunnerUrlFlow
+                ) { readAloud, limitsJson, seenNotice, javaUrl ->
+                     listOf(
+                        readAloud,
+                        com.example.data.provider.ProviderSpendingLimitEvaluator.parseLimitsJson(limitsJson),
+                        seenNotice,
+                        javaUrl
+                    )
+                }.collect { values ->
+                    val readAloud = values[0] as Boolean
+                    @Suppress("UNCHECKED_CAST")
+                    val limitsMap = values[1] as Map<String, Double>
+                    val seenNotice = values[2] as Boolean
+                    val javaUrl = values[3] as String
+                    val maskedJavaKey = repository.secretVault.getMaskedJavaRunnerKey()
+                    _uiState.update { state ->
+                        state.copy(
+                            readRepliesAloud = readAloud,
+                            providerMonthlyLimitsUsd = limitsMap,
+                            hasSeenFileAttachmentNotice = seenNotice,
+                            javaRunnerUrl = javaUrl,
+                            maskedJavaRunnerKey = maskedJavaKey
+                        )
+                    }
+                }
+            }
+            viewModelScope.launch {
+                combine(
+                    repository.secretVault.liveInfoWebSearchEnabledFlow,
+                    repository.secretVault.liveInfoNewsHeadlinesEnabledFlow,
+                    repository.secretVault.liveInfoMaxSearchesPerMessageFlow,
+                    repository.secretVault.liveInfoRssFeedsJsonFlow
+                ) { webEnabled, newsEnabled, maxSearches, feedsJson ->
+                    Tuple4(
+                        webEnabled,
+                        newsEnabled,
+                        maxSearches,
+                        com.example.data.mcp.LiveInfoToolsService.parseFeedsFromJson(feedsJson)
+                    )
+                }.collect { (webEnabled, newsEnabled, maxSearches, feedsList) ->
+                    _uiState.update { state ->
+                        state.copy(
+                            liveInfoWebSearchEnabled = webEnabled,
+                            liveInfoNewsHeadlinesEnabled = newsEnabled,
+                            liveInfoMaxSearchesPerMessage = maxSearches,
+                            liveInfoRssFeeds = feedsList
+                        )
+                    }
+                }
+            }
+            viewModelScope.launch {
+                repository.secretVault.workModeFlow.collect { modeName ->
+                    _uiState.update { state ->
+                        state.copy(
+                            workMode = runCatching { WorkMode.valueOf(modeName) }
+                                .getOrDefault(WorkMode.AUTO)
+                        )
+                    }
+                }
+            }
+            viewModelScope.launch {
+                repository.secretVault.subagentModelIdFlow.collect { modelId ->
+                    _uiState.update { state -> state.copy(subagentModelId = modelId) }
+                }
+            }
+            viewModelScope.launch {
+                combine(
+                    repository.secretVault.runwayFallbackEnabledFlow,
+                    repository.secretVault.runwayFallbackChainJsonFlow
+                ) { enabled, chainJson ->
+                    enabled to com.example.data.provider.FailoverResolver.parseChainFromJson(chainJson)
+                }.collect { (enabled, chainList) ->
+                    _uiState.update { state ->
+                        state.copy(
+                            providerFailoverEnabled = enabled,
+                            providerFailoverChain = chainList
+                        )
+                    }
+                }
+            }
             viewModelScope.launch {
                 EmbeddedOmniRouteServer.statusFlow.collect { st ->
                     _uiState.update { it.copy(localhostServerStatus = st) }
