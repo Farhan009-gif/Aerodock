@@ -18,7 +18,11 @@ import com.example.data.provider.ModelCapabilityRegistry
 import com.example.data.provider.OpenAICompatibleProvider
 import com.example.data.provider.ReplicateProvider
 import com.example.data.security.TinkSecretVault
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -28,6 +32,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -36,6 +41,26 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class ExampleRobolectricTest {
+
+    private val testDataStoreScopes = mutableListOf<CoroutineScope>()
+
+    @After
+    fun cancelTestDataStores() {
+        testDataStoreScopes.forEach { it.cancel() }
+        testDataStoreScopes.clear()
+    }
+
+    /** Fresh per-test DataStore: the production delegate is a process
+     * singleton bound to the first test's files dir, so sharing it across
+     * Robolectric tests inherits queued/cancelled edits and hangs. */
+    private fun testVault(context: Context): TinkSecretVault {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        testDataStoreScopes += scope
+        val file = java.io.File.createTempFile("vault-test-", ".preferences_pb")
+        file.delete()
+        val store = PreferenceDataStoreFactory.create(scope = scope) { file }
+        return TinkSecretVault(context, store)
+    }
 
     /**
      * Runs a Robolectric test body off the paused main looper with a real
@@ -89,7 +114,7 @@ class ExampleRobolectricTest {
     @Test
     fun tinkSecretVault_encryptsAndMasksApiKeysWithAadBinding() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val vault = TinkSecretVault(context)
+        val vault = testVault(context)
 
         val providerId = "provider_omniroute_default"
         val rawKey = "test-key-000"
@@ -452,7 +477,7 @@ class ExampleRobolectricTest {
         assertEquals("abc123sha", commitPayload.getString("sha"))
 
         // 4. Tink Secret Vault Integration Token Encryption & Room IntegrationAuditLogEntity
-        val vault = TinkSecretVault(context)
+        val vault = testVault(context)
         vault.saveApiKey(TinkSecretVault.INTEGRATION_GITHUB_PAT_ID, "test-token-000")
         assertEquals("test••••••••-000", vault.getMaskedApiKey(TinkSecretVault.INTEGRATION_GITHUB_PAT_ID))
 
@@ -616,7 +641,7 @@ class ExampleRobolectricTest {
             .allowMainThreadQueries()
             .build()
         val dao = db.omniDao()
-        val vault = TinkSecretVault(context)
+        val vault = testVault(context)
         val repo = com.example.data.repository.OmniRepository(context, dao, vault)
 
         val server = com.example.data.local.McpServerEntity(
@@ -644,7 +669,7 @@ class ExampleRobolectricTest {
             .allowMainThreadQueries()
             .build()
         val dao = db.omniDao()
-        val vault = TinkSecretVault(context)
+        val vault = testVault(context)
         val repo = com.example.data.repository.OmniRepository(context, dao, vault)
 
         val openAiProv = ProviderInstanceEntity(
@@ -823,7 +848,7 @@ class ExampleRobolectricTest {
             .allowMainThreadQueries()
             .build()
         val dao = db.omniDao()
-        val vault = TinkSecretVault(context)
+        val vault = testVault(context)
         val repo = com.example.data.repository.OmniRepository(context, dao, vault)
 
         val openAiProv = ProviderInstanceEntity(
@@ -898,7 +923,7 @@ class ExampleRobolectricTest {
             .allowMainThreadQueries()
             .build()
         val dao = db.omniDao()
-        val vault = TinkSecretVault(context)
+        val vault = testVault(context)
         val repo = com.example.data.repository.OmniRepository(context, dao, vault)
 
         repo.ensureDefaultPresetsSeeded()
@@ -967,7 +992,7 @@ class ExampleRobolectricTest {
             .allowMainThreadQueries()
             .build()
         val dao = db.omniDao()
-        val vault = TinkSecretVault(context)
+        val vault = testVault(context)
         val repo = com.example.data.repository.OmniRepository(context, dao, vault)
 
         repo.ensureDefaultPresetsSeeded()

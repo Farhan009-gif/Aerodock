@@ -42,7 +42,10 @@ data class VaultSecurityStatus(
  *   preventing cross-provider ciphertext substitution.
  * - Plaintext keys are never written to Room SQLite, never logged, and never placed in URLs.
  */
-class TinkSecretVault(private val context: Context) {
+class TinkSecretVault(
+    private val context: Context,
+    private val dataStore: DataStore<Preferences> = context.omniDataStore
+) {
 
     @Volatile
     private var usingHardwareKeystore: Boolean = false
@@ -156,187 +159,187 @@ class TinkSecretVault(private val context: Context) {
         }
     }
 
-    val onboardingCompletedFlow: Flow<Boolean> = context.omniDataStore.data.map { prefs ->
+    val onboardingCompletedFlow: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_ONBOARDING_COMPLETED] ?: false
     }
 
-    val themeModeFlow: Flow<String> = context.omniDataStore.data.map { prefs ->
+    val themeModeFlow: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_THEME_MODE] ?: "DARK"
     }
 
-    val themeAccentFlow: Flow<String> = context.omniDataStore.data.map { prefs ->
+    val themeAccentFlow: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_THEME_ACCENT] ?: "SAGE"
     }
 
-    val dynamicColorFlow: Flow<Boolean> = context.omniDataStore.data.map { prefs ->
+    val dynamicColorFlow: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_DYNAMIC_COLOR] ?: false
     }
 
-    val biometricGateFlow: Flow<Boolean> = context.omniDataStore.data.map { prefs ->
+    val biometricGateFlow: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_BIOMETRIC_GATE] ?: false
     }
 
-    val enterToSendFlow: Flow<Boolean> = context.omniDataStore.data.map { prefs ->
+    val enterToSendFlow: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_ENTER_TO_SEND] ?: true
     }
 
-    val approvedCleartextHostsFlow: Flow<Set<String>> = context.omniDataStore.data.map { prefs ->
+    val approvedCleartextHostsFlow: Flow<Set<String>> = dataStore.data.map { prefs ->
         val hosts = prefs[KEY_APPROVED_CLEARTEXT_HOSTS] ?: emptySet()
         cachedApprovedHosts = hosts
         hosts
     }
 
-    val connectorDiscoveryEnabledFlow: Flow<Boolean> = context.omniDataStore.data.map { prefs ->
+    val connectorDiscoveryEnabledFlow: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_CONNECTOR_DISCOVERY_ENABLED] ?: true
     }
 
-    val connectorDefaultPoliciesJsonFlow: Flow<String> = context.omniDataStore.data.map { prefs ->
+    val connectorDefaultPoliciesJsonFlow: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_CONNECTOR_DEFAULT_POLICIES_JSON] ?: "{}"
     }
 
-    val connectorToolPoliciesJsonFlow: Flow<String> = context.omniDataStore.data.map { prefs ->
+    val connectorToolPoliciesJsonFlow: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_CONNECTOR_TOOL_POLICIES_JSON] ?: "{}"
     }
 
-    val confirmedWriteAlwaysToolsFlow: Flow<Set<String>> = context.omniDataStore.data.map { prefs ->
+    val confirmedWriteAlwaysToolsFlow: Flow<Set<String>> = dataStore.data.map { prefs ->
         prefs[KEY_CONFIRMED_WRITE_ALWAYS_TOOLS] ?: emptySet()
     }
 
-    val readRepliesAloudFlow: Flow<Boolean> = context.omniDataStore.data.map { prefs ->
+    val readRepliesAloudFlow: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_READ_REPLIES_ALOUD] ?: false
     }
 
-    val providerSpendingLimitsJsonFlow: Flow<String> = context.omniDataStore.data.map { prefs ->
+    val providerSpendingLimitsJsonFlow: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_PROVIDER_SPENDING_LIMITS_JSON] ?: "{}"
     }
 
-    val hasSeenFileAttachmentNoticeFlow: Flow<Boolean> = context.omniDataStore.data.map { prefs ->
+    val hasSeenFileAttachmentNoticeFlow: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_HAS_SEEN_FILE_ATTACHMENT_NOTICE] ?: false
     }
 
-    val javaRunnerUrlFlow: Flow<String> = context.omniDataStore.data.map { prefs ->
+    val javaRunnerUrlFlow: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_JAVA_RUNNER_URL] ?: ""
     }
 
-    val liveInfoWebSearchEnabledFlow: Flow<Boolean> = context.omniDataStore.data.map { prefs ->
+    val liveInfoWebSearchEnabledFlow: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_LIVE_INFO_WEB_SEARCH_ENABLED] ?: false
     }
 
-    val liveInfoNewsHeadlinesEnabledFlow: Flow<Boolean> = context.omniDataStore.data.map { prefs ->
+    val liveInfoNewsHeadlinesEnabledFlow: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_LIVE_INFO_NEWS_HEADLINES_ENABLED] ?: false
     }
 
-    val liveInfoMaxSearchesPerMessageFlow: Flow<Int> = context.omniDataStore.data.map { prefs ->
+    val liveInfoMaxSearchesPerMessageFlow: Flow<Int> = dataStore.data.map { prefs ->
         (prefs[KEY_LIVE_INFO_MAX_SEARCHES_PER_MESSAGE] ?: 3).coerceIn(1, 20)
     }
 
-    val liveInfoRssFeedsJsonFlow: Flow<String> = context.omniDataStore.data.map { prefs ->
+    val liveInfoRssFeedsJsonFlow: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_LIVE_INFO_RSS_FEEDS_JSON] ?: ""
     }
 
-    val workModeFlow: Flow<String> = context.omniDataStore.data.map { prefs ->
+    val workModeFlow: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_WORK_MODE] ?: "AUTO"
     }
 
     /** Model id subagents should run on; "" means "same as the chat's model". */
-    val subagentModelIdFlow: Flow<String> = context.omniDataStore.data.map { prefs ->
+    val subagentModelIdFlow: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_SUBAGENT_MODEL_ID] ?: ""
     }
 
-    val runwayMigrationVerifiedFlow: Flow<Boolean> = context.omniDataStore.data.map { prefs ->
+    val runwayMigrationVerifiedFlow: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_RUNWAY_MIGRATION_VERIFIED] ?: false
     }
 
-    val runwayMigrationSummaryJsonFlow: Flow<String> = context.omniDataStore.data.map { prefs ->
+    val runwayMigrationSummaryJsonFlow: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_RUNWAY_MIGRATION_SUMMARY_JSON] ?: ""
     }
 
-    val runwayDefaultWebSearchFlow: Flow<Boolean> = context.omniDataStore.data.map { prefs ->
+    val runwayDefaultWebSearchFlow: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_RUNWAY_DEFAULT_WEB_SEARCH] ?: false
     }
 
-    val runwayFallbackEnabledFlow: Flow<Boolean> = context.omniDataStore.data.map { prefs ->
+    val runwayFallbackEnabledFlow: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_RUNWAY_FALLBACK_ENABLED] ?: false
     }
 
-    val runwayFallbackChainJsonFlow: Flow<String> = context.omniDataStore.data.map { prefs ->
+    val runwayFallbackChainJsonFlow: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_RUNWAY_FALLBACK_CHAIN_JSON] ?: "[]"
     }
 
     suspend fun setRunwayFallbackEnabled(enabled: Boolean) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_RUNWAY_FALLBACK_ENABLED] = enabled
         }
     }
 
     suspend fun setRunwayFallbackChainJson(json: String) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_RUNWAY_FALLBACK_CHAIN_JSON] = json
         }
     }
 
     suspend fun setReadRepliesAloud(enabled: Boolean) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_READ_REPLIES_ALOUD] = enabled
         }
     }
 
     suspend fun setLiveInfoWebSearchEnabled(enabled: Boolean) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_LIVE_INFO_WEB_SEARCH_ENABLED] = enabled
         }
     }
 
     suspend fun setLiveInfoNewsHeadlinesEnabled(enabled: Boolean) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_LIVE_INFO_NEWS_HEADLINES_ENABLED] = enabled
         }
     }
 
     suspend fun setLiveInfoMaxSearchesPerMessage(limit: Int) {
         val coerced = limit.coerceIn(1, 20)
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_LIVE_INFO_MAX_SEARCHES_PER_MESSAGE] = coerced
         }
     }
 
     suspend fun setLiveInfoRssFeedsJson(json: String) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_LIVE_INFO_RSS_FEEDS_JSON] = json
         }
     }
 
     suspend fun setWorkMode(mode: String) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_WORK_MODE] = mode
         }
     }
 
     suspend fun setSubagentModelId(modelId: String) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_SUBAGENT_MODEL_ID] = modelId
         }
     }
 
     suspend fun setProviderSpendingLimitsJson(json: String) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_PROVIDER_SPENDING_LIMITS_JSON] = json
         }
     }
 
     suspend fun setHasSeenFileAttachmentNotice(seen: Boolean) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_HAS_SEEN_FILE_ATTACHMENT_NOTICE] = seen
         }
     }
 
     suspend fun getJavaRunnerUrl(): String {
-        return context.omniDataStore.data.first()[KEY_JAVA_RUNNER_URL] ?: ""
+        return dataStore.data.first()[KEY_JAVA_RUNNER_URL] ?: ""
     }
 
     suspend fun setJavaRunnerUrl(url: String) {
         val trimmed = url.trim()
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             if (trimmed.isEmpty()) {
                 prefs.remove(KEY_JAVA_RUNNER_URL)
             } else {
@@ -363,25 +366,25 @@ class TinkSecretVault(private val context: Context) {
 
     suspend fun getRunwayPrefString(keyName: String, defaultValue: String = ""): String {
         val prefKey = stringPreferencesKey(if (keyName.startsWith("runway_")) keyName else "runway_$keyName")
-        return context.omniDataStore.data.first()[prefKey] ?: defaultValue
+        return dataStore.data.first()[prefKey] ?: defaultValue
     }
 
     suspend fun setRunwayPrefString(keyName: String, value: String) {
         val prefKey = stringPreferencesKey(if (keyName.startsWith("runway_")) keyName else "runway_$keyName")
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[prefKey] = value
         }
     }
 
     suspend fun setRunwayMigrationVerified(verified: Boolean, summaryJson: String) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_RUNWAY_MIGRATION_VERIFIED] = verified
             prefs[KEY_RUNWAY_MIGRATION_SUMMARY_JSON] = summaryJson
         }
     }
 
     suspend fun isRunwayMigrationVerified(): Boolean {
-        return context.omniDataStore.data.first()[KEY_RUNWAY_MIGRATION_VERIFIED] ?: false
+        return dataStore.data.first()[KEY_RUNWAY_MIGRATION_VERIFIED] ?: false
     }
 
     fun getApprovedCleartextHostsSnapshot(): Set<String> = cachedApprovedHosts
@@ -395,7 +398,7 @@ class TinkSecretVault(private val context: Context) {
     suspend fun approveCleartextHost(host: String) {
         val normalized = host.trim().lowercase()
         if (normalized.isEmpty()) return
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val current = prefs[KEY_APPROVED_CLEARTEXT_HOSTS] ?: emptySet()
             val updated = current + normalized
             prefs[KEY_APPROVED_CLEARTEXT_HOSTS] = updated
@@ -405,7 +408,7 @@ class TinkSecretVault(private val context: Context) {
 
     suspend fun revokeCleartextHost(host: String) {
         val normalized = host.trim().lowercase()
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val current = prefs[KEY_APPROVED_CLEARTEXT_HOSTS] ?: emptySet()
             val updated = current - normalized
             prefs[KEY_APPROVED_CLEARTEXT_HOSTS] = updated
@@ -414,61 +417,61 @@ class TinkSecretVault(private val context: Context) {
     }
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_ONBOARDING_COMPLETED] = completed
         }
     }
 
     suspend fun setThemeMode(mode: String) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_THEME_MODE] = mode
         }
     }
 
     suspend fun setThemeAccent(accent: String) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_THEME_ACCENT] = accent
         }
     }
 
     suspend fun setDynamicColor(enabled: Boolean) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_DYNAMIC_COLOR] = enabled
         }
     }
 
     suspend fun setBiometricGate(enabled: Boolean) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_BIOMETRIC_GATE] = enabled
         }
     }
 
     suspend fun setEnterToSend(enabled: Boolean) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_ENTER_TO_SEND] = enabled
         }
     }
 
     suspend fun setConnectorDiscoveryEnabled(enabled: Boolean) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_CONNECTOR_DISCOVERY_ENABLED] = enabled
         }
     }
 
     suspend fun setConnectorDefaultPoliciesJson(json: String) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_CONNECTOR_DEFAULT_POLICIES_JSON] = json
         }
     }
 
     suspend fun setConnectorToolPoliciesJson(json: String) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_CONNECTOR_TOOL_POLICIES_JSON] = json
         }
     }
 
     suspend fun setConfirmedWriteAlwaysTools(toolIds: Set<String>) {
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[KEY_CONFIRMED_WRITE_ALWAYS_TOOLS] = toolIds
         }
     }
@@ -477,24 +480,24 @@ class TinkSecretVault(private val context: Context) {
         val trimmed = rawApiKey.trim()
         val prefKey = apiKeyPreferenceKey(providerInstanceId)
         if (trimmed.isEmpty()) {
-            context.omniDataStore.edit { prefs -> prefs.remove(prefKey) }
+            dataStore.edit { prefs -> prefs.remove(prefKey) }
             return
         }
         val encryptedBase64 = encryptString(trimmed, providerInstanceId)
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[prefKey] = encryptedBase64
         }
     }
 
     suspend fun getApiKey(providerInstanceId: String): String {
         val prefKey = apiKeyPreferenceKey(providerInstanceId)
-        val stored = context.omniDataStore.data.first()[prefKey] ?: return ""
+        val stored = dataStore.data.first()[prefKey] ?: return ""
         return decryptString(stored, providerInstanceId)
     }
 
     suspend fun getEncryptedCiphertextPreview(providerInstanceId: String): String {
         val prefKey = apiKeyPreferenceKey(providerInstanceId)
-        val stored = context.omniDataStore.data.first()[prefKey] ?: return ""
+        val stored = dataStore.data.first()[prefKey] ?: return ""
         if (stored.length <= 16) return stored
         return "${stored.take(10)}…${stored.takeLast(6)}"
     }
@@ -510,13 +513,13 @@ class TinkSecretVault(private val context: Context) {
 
     suspend fun deleteApiKey(providerInstanceId: String) {
         val prefKey = apiKeyPreferenceKey(providerInstanceId)
-        context.omniDataStore.edit { prefs -> prefs.remove(prefKey) }
+        dataStore.edit { prefs -> prefs.remove(prefKey) }
     }
 
     suspend fun getVaultSecurityStatus(): VaultSecurityStatus {
         // Trigger lazy initialization so usingHardwareKeystore is populated
         val initialized = aead != null
-        val prefs = context.omniDataStore.data.first()
+        val prefs = dataStore.data.first()
         val count = prefs.asMap().keys.count { it.name.startsWith(ENC_KEY_PREFIX) }
         return VaultSecurityStatus(
             cipherAlgorithm = if (initialized) "AES256_GCM (Google Tink AEAD)" else "Fallback Encoding",
@@ -529,7 +532,7 @@ class TinkSecretVault(private val context: Context) {
 
     suspend fun clearAllSecretsAndPreferences() {
         cachedApprovedHosts = emptySet()
-        context.omniDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs.clear()
         }
     }
