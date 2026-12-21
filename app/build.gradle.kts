@@ -1,3 +1,4 @@
+import java.time.Duration
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -173,7 +174,7 @@ dependencies {
 }
 
 tasks.withType<Test>().configureEach {
-    timeout.set(java.time.Duration.ofMinutes(10))
+    timeout.set(Duration.ofMinutes(10))
     testLogging {
         events("started", "passed", "failed", "skipped")
         showStandardStreams = true
