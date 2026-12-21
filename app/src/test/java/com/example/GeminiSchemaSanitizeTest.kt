@@ -58,7 +58,7 @@ class GeminiSchemaSanitizeTest {
         val out = sanitize(
             """
             {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "\$schema": "https://json-schema.org/draft/2020-12/schema",
               "title": "SearchInput",
               "type": "object",
               "additionalProperties": false,
@@ -69,7 +69,7 @@ class GeminiSchemaSanitizeTest {
             }
             """.trimIndent()
         )
-        assertFalse(out.has("$schema"))
+        assertFalse(out.has("\$schema"))
         assertFalse(out.has("title"))
         assertFalse(out.has("additionalProperties"))
         assertFalse(out.has("default"))

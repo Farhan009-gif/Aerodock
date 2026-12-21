@@ -187,7 +187,7 @@ class AerodockPart2WorkflowArtifactTest {
     // ------------------------------------------------------------------
 
     private class FakeRunner(
-        private val failRoles: MutableSet<String> = mutableSetOf()
+        val failRoles: MutableSet<String> = mutableSetOf()
     ) : WorkflowStepRunner {
         val prompts = mutableListOf<Pair<String, String>>()
         override suspend fun runStep(role: String, prompt: String): WorkflowStepResult {
