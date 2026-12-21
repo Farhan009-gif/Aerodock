@@ -106,7 +106,11 @@ internal class StreamedToolCallAccumulator {
     }
     private fun appendArgs(slot: Slot, v: Any?) {
         if (v == null || v == JSONObject.NULL) return
-        val part = if (v is String) v else v.toString()
+        // Object/array arguments: Android org.json escapes '/' as '\/' when
+        // serialising, which would hide real paths ("/tmp/a") from downstream
+        // string consumers. '\/' is a valid JSON escape for '/', so dropping
+        // the backslash keeps the same JSON value.
+        val part = if (v is String) v else v.toString().replace("\\/", "/")
         if (part.isEmpty()) return
         val cur = slot.args.toString()
         if (part == cur) return

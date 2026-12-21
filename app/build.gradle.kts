@@ -174,7 +174,9 @@ dependencies {
 }
 
 tasks.withType<Test>().configureEach {
-    timeout.set(Duration.ofMinutes(10))
+    // Whole-task timeout (not per-test): the Robolectric suite outgrew
+    // 10 minutes on CI runners and was killed mid-test.
+    timeout.set(Duration.ofMinutes(25))
     testLogging {
         events("started", "passed", "failed", "skipped")
         showStandardStreams = true

@@ -19,6 +19,7 @@ import com.example.data.provider.OpenAICompatibleProvider
 import com.example.data.provider.ReplicateProvider
 import com.example.data.security.TinkSecretVault
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -808,11 +809,15 @@ class ExampleRobolectricTest {
         val parsedActions = engine.parseNaturalLanguageCommand(compoundCommand)
         assertTrue("Should decompose compound command into multiple atomic actions", parsedActions.size >= 5)
 
-        val record = engine.executeCommandInRealTime(
-            rawCommand = compoundCommand,
-            studioViewModel = studioVm,
-            providersViewModel = providersVm
-        )
+        // Bounded: a deadlock here must fail this test with a stack trace,
+        // not hang until the whole Gradle test task is killed.
+        val record = withTimeout(240_000) {
+            engine.executeCommandInRealTime(
+                rawCommand = compoundCommand,
+                studioViewModel = studioVm,
+                providersViewModel = providersVm
+            )
+        }
 
         assertTrue("Execution record should contain steps", record.steps.isNotEmpty())
         assertEquals("LIGHT", studioVm.uiState.value.themeMode)

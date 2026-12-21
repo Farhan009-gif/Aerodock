@@ -38,10 +38,13 @@ object FriendlyErrorMapper {
 
             // Rate-limit wording beats the status code: some providers (e.g.
             // LiteRouter) answer a cooldown with HTTP 403, which is not an
-            // auth failure.
-            lower.contains("rate limit") ||
-                lower.contains("rate_limit") ||
-                lower.contains("too many requests") -> {
+            // auth failure. A real 429 falls through to the dedicated
+            // "Too Many Requests" branch below instead.
+            code != 429 && (
+                lower.contains("rate limit") ||
+                    lower.contains("rate_limit") ||
+                    lower.contains("too many requests")
+                ) -> {
                 FriendlyError(
                     title = "Rate Limit Reached",
                     cause = "The provider asked for a pause between requests.",

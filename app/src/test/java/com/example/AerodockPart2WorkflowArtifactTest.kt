@@ -34,12 +34,20 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * Part 2 coverage: workflow graph/totals/execution, MCP dry-run policy and
  * JSON validation, and artifact extraction/CSV parsing. All local logic —
  * the provider is a fake runner, so nothing here touches the network.
+ *
+ * Robolectric runner required: the code under test uses org.json, which is
+ * a throwing stub ("Stub!") in plain JVM unit tests.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class AerodockPart2WorkflowArtifactTest {
 
     private fun chainDefinition() = WorkflowDefinition(
