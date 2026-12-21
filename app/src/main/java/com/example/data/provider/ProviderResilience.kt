@@ -715,7 +715,8 @@ object ProviderErrorMapper {
                         title = "Rate Limited (${error.httpStatus ?: 413})",
                         message = "The provider is rate-limited right now.",
                         suggestedFix = "Wait or switch models.",
-                        details = detailsLine
+                        details = detailsLine,
+                        retryAfterMs = error.retryAfterMs
                     )
                 } else {
                     NormalizedAiError(
@@ -723,7 +724,8 @@ object ProviderErrorMapper {
                         title = "Too Many Requests (429)",
                         message = "Too many requests.",
                         suggestedFix = "Wait or switch providers.",
-                        details = detailsLine
+                        details = detailsLine,
+                        retryAfterMs = error.retryAfterMs
                     )
                 }
             }

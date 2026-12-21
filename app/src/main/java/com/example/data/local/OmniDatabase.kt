@@ -31,9 +31,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RunwayDocumentChunkEntity::class,
         RunwayPromptEntity::class,
         RunwayParameterPresetEntity::class,
-        RunwayUsageLogEntity::class
+        RunwayUsageLogEntity::class,
+        // Part 1: Knowledge library (local RAG)
+        KnowledgeDocumentEntity::class,
+        KnowledgeChunkEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 abstract class OmniDatabase : RoomDatabase() {
@@ -285,6 +288,52 @@ abstract class OmniDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Part 1: conversation fork lineage (nullable; existing rows
+                // are ordinary conversations with no parent).
+                db.execSQL("ALTER TABLE `conversations` ADD COLUMN `parentConversationId` TEXT")
+                db.execSQL("ALTER TABLE `conversations` ADD COLUMN `forkedFromMessageId` TEXT")
+
+                // Part 1: Knowledge library tables. SQL mirrors the Room
+                // entities exactly (types, NOT NULL, primary keys, indices);
+                // no SQL defaults, matching the entity definitions.
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `knowledge_documents` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `sourceName` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `sourceType` TEXT NOT NULL,
+                        `charCount` INTEGER NOT NULL,
+                        `chunkCount` INTEGER NOT NULL,
+                        `isActive` INTEGER NOT NULL,
+                        `extractionWarning` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `knowledge_chunks` (
+                        `id` TEXT NOT NULL,
+                        `documentId` TEXT NOT NULL,
+                        `chunkIndex` INTEGER NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `charCount` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_knowledge_chunks_documentId` ON `knowledge_chunks` (`documentId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_knowledge_chunks_documentId_chunkIndex` ON `knowledge_chunks` (`documentId`, `chunkIndex`)")
+            }
+        }
+
         fun getInstance(context: Context): OmniDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -292,7 +341,7 @@ abstract class OmniDatabase : RoomDatabase() {
                     OmniDatabase::class.java,
                     "omniai_studio.db"
                 )
-                    .addMigrations(MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
+                    .addMigrations(MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
                     // WARNING: fallbackToDestructiveMigration() MUST NOT be used for schema changes
                     // that need to preserve existing user data. Always provide an explicit Migration.
                     // Future Migration Checklist:

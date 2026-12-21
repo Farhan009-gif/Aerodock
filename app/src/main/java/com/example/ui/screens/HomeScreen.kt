@@ -473,6 +473,16 @@ fun RunwayHomeScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
+                                    if (conversation.parentConversationId != null) {
+                                        Icon(
+                                            imageVector = LucideIcons.GitBranch,
+                                            contentDescription = "Forked conversation",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .size(15.dp)
+                                                .testTag("home_fork_icon_${conversation.id}")
+                                        )
+                                    }
                                     Text(
                                         text = conversation.title.ifBlank { "Untitled conversation" },
                                         style = MaterialTheme.typography.bodyLarge,

@@ -65,6 +65,7 @@ import com.example.ui.components.MinimalCard
 import com.example.ui.components.MinimalChip
 import com.example.ui.components.MinimalSectionHeader
 import com.example.ui.components.MinimalStatusDot
+import com.example.ui.components.McpDryRunSandboxSheet
 import com.example.ui.components.MinimalToggle
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CoralError
@@ -774,6 +775,23 @@ private fun ConnectorDetailView(
     modifier: Modifier = Modifier
 ) {
     var showTokenDialog by rememberSaveable { mutableStateOf(false) }
+    var dryRunTool by remember { mutableStateOf<McpToolEntity?>(null) }
+
+    // Part 2: MCP dry-run sandbox for one tool, under its effective policy.
+    dryRunTool?.let { tool ->
+        McpDryRunSandboxSheet(
+            server = server,
+            tool = tool,
+            choice = ConnectorApprovalPolicy.resolveToolChoice(
+                tool = tool,
+                server = server,
+                connectorDefaultPolicies = connectorDefaultPolicies,
+                perToolPolicies = perToolPolicies,
+                confirmedWriteAlwaysToolIds = confirmedWriteAlwaysToolIds
+            ),
+            onDismiss = { dryRunTool = null }
+        )
+    }
 
     if (showTokenDialog) {
         var newTokenInput by rememberSaveable { mutableStateOf("") }
@@ -1117,7 +1135,8 @@ private fun ConnectorDetailView(
                         selectedChoice = effectiveChoice,
                         onSelectChoice = { targetChoice ->
                             onSelectSingleToolChoice(tool, targetChoice)
-                        }
+                        },
+                        onDryRun = { dryRunTool = tool }
                     )
                 }
             }
@@ -1130,7 +1149,8 @@ private fun ConnectorToolPolicyCard(
     tool: McpToolEntity,
     isWriteOrDelete: Boolean,
     selectedChoice: ToolApprovalChoice,
-    onSelectChoice: (ToolApprovalChoice) -> Unit
+    onSelectChoice: (ToolApprovalChoice) -> Unit,
+    onDryRun: () -> Unit = {}
 ) {
     MinimalCard(
         modifier = Modifier
@@ -1179,6 +1199,16 @@ private fun ConnectorToolPolicyCard(
                 selectedChoice = selectedChoice,
                 onSelectChoice = onSelectChoice,
                 testTagPrefix = "tool_choice_${tool.toolName}"
+            )
+
+            MinimalButton(
+                text = "Dry-run sandbox",
+                icon = LucideIcons.Play,
+                filled = false,
+                onClick = onDryRun,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("tool_dry_run_${tool.toolName}")
             )
         }
     }

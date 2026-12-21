@@ -94,6 +94,9 @@ interface OmniDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMessage(message: MessageEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMessages(messages: List<MessageEntity>)
+
     @Query("DELETE FROM messages WHERE conversationId = :conversationId")
     suspend fun deleteMessagesForConversation(conversationId: String)
 
@@ -288,6 +291,46 @@ interface OmniDao {
 
     @Query("DELETE FROM tool_call_logs")
     suspend fun clearAllToolCallLogs()
+
+    // --- Part 1: Knowledge library (local RAG) ---
+    @Query("SELECT * FROM knowledge_documents ORDER BY createdAt DESC")
+    fun observeKnowledgeDocuments(): Flow<List<KnowledgeDocumentEntity>>
+
+    @Query("SELECT * FROM knowledge_documents ORDER BY createdAt DESC")
+    suspend fun getKnowledgeDocumentsOnce(): List<KnowledgeDocumentEntity>
+
+    @Query("SELECT * FROM knowledge_documents WHERE id = :id LIMIT 1")
+    suspend fun getKnowledgeDocumentById(id: String): KnowledgeDocumentEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertKnowledgeDocument(document: KnowledgeDocumentEntity)
+
+    @Query("UPDATE knowledge_documents SET isActive = :isActive, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun setKnowledgeDocumentActive(id: String, isActive: Boolean, updatedAt: Long)
+
+    @Query("DELETE FROM knowledge_documents WHERE id = :id")
+    suspend fun deleteKnowledgeDocumentById(id: String)
+
+    @Query("SELECT * FROM knowledge_chunks WHERE documentId = :documentId ORDER BY chunkIndex ASC")
+    fun observeKnowledgeChunks(documentId: String): Flow<List<KnowledgeChunkEntity>>
+
+    @Query("SELECT * FROM knowledge_chunks WHERE documentId = :documentId ORDER BY chunkIndex ASC")
+    suspend fun getKnowledgeChunksForDocumentOnce(documentId: String): List<KnowledgeChunkEntity>
+
+    @Query("SELECT * FROM knowledge_chunks ORDER BY documentId ASC, chunkIndex ASC")
+    suspend fun getAllKnowledgeChunksOnce(): List<KnowledgeChunkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertKnowledgeChunks(chunks: List<KnowledgeChunkEntity>)
+
+    @Query("DELETE FROM knowledge_chunks WHERE documentId = :documentId")
+    suspend fun deleteKnowledgeChunksForDocument(documentId: String)
+
+    @Query("DELETE FROM knowledge_chunks")
+    suspend fun deleteAllKnowledgeChunks()
+
+    @Query("DELETE FROM knowledge_documents")
+    suspend fun deleteAllKnowledgeDocuments()
 
     // --- Full Wipe ---
     @Query("DELETE FROM usage_records")

@@ -83,6 +83,11 @@ class OmniRepository(
     val secretVault: TinkSecretVault
 ) {
     val appContext: Context get() = context.applicationContext
+
+    /** Part 1: on-device Knowledge library (local RAG). */
+    val knowledge: com.example.data.knowledge.KnowledgeRepository by lazy {
+        com.example.data.knowledge.KnowledgeRepository(context.applicationContext, dao)
+    }
     val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .addInterceptor(
@@ -1999,6 +2004,8 @@ class OmniRepository(
         root.put("providerInstanceId", conv?.providerInstanceId ?: "")
         root.put("modelId", conv?.modelId ?: "")
         root.put("folderId", meta?.folderId ?: JSONObject.NULL)
+        root.put("parentConversationId", conv?.parentConversationId ?: JSONObject.NULL)
+        root.put("forkedFromMessageId", conv?.forkedFromMessageId ?: JSONObject.NULL)
         root.put("includeAllBranches", includeAllBranches)
         root.put("systemPrompt", conv?.systemPrompt ?: "")
         root.put("temperature", conv?.temperature?.toDouble() ?: 0.7)
@@ -2060,6 +2067,10 @@ class OmniRepository(
             val newConv = origConv.copy(
                 id = newConvId,
                 title = "${origConv.title} (Copy)",
+                // A duplicate is a fresh conversation, not a fork: lineage
+                // pointers would reference messages outside it.
+                parentConversationId = null,
+                forkedFromMessageId = null,
                 createdAt = now,
                 updatedAt = now
             )
@@ -2110,6 +2121,84 @@ class OmniRepository(
             }
             newConv
         }
+
+    /**
+     * Part 1 "Fork from here": creates a new conversation copying messages
+     * up to and including [messageId], with parentConversationId /
+     * forkedFromMessageId lineage. The source conversation is untouched.
+     * Runway tree nodes and meta are remapped for the copied messages only,
+     * mirroring duplicateConversation. Failure is explicit (message not in
+     * this conversation) rather than forking the wrong thing.
+     */
+    suspend fun forkConversationAtMessage(
+        conversationId: String,
+        messageId: String
+    ): Result<ConversationEntity> = withContext(Dispatchers.IO) {
+        runCatching {
+            val source = dao.getConversationById(conversationId)
+                ?: throw IllegalArgumentException("That conversation no longer exists.")
+            val messages = dao.getMessagesOnce(conversationId)
+            val now = System.currentTimeMillis()
+            val plan = com.example.data.local.ConversationFork.planFork(
+                source = source,
+                messages = messages,
+                messageId = messageId,
+                newConversationId = UUID.randomUUID().toString(),
+                now = now,
+                newMessageId = { UUID.randomUUID().toString() },
+                newGroupId = { UUID.randomUUID().toString() }
+            ) ?: throw IllegalArgumentException(
+                "That message is not in this conversation, so nothing was forked."
+            )
+
+            dao.upsertConversation(plan.conversation)
+            dao.upsertMessages(plan.messages)
+
+            val includedNodes = dao.getRunwayMessageNodesOnce(conversationId)
+                .filter { it.id in plan.messageIdMap }
+            if (includedNodes.isNotEmpty()) {
+                dao.upsertRunwayMessageNodes(
+                    includedNodes.map { node ->
+                        node.copy(
+                            id = plan.messageIdMap.getValue(node.id),
+                            conversationId = plan.conversation.id,
+                            parentId = node.parentId?.let { plan.messageIdMap[it] },
+                            childrenIdsJson = com.example.data.local.RunwayJsonSerializer
+                                .encodeStringList(
+                                    node.childrenIds().mapNotNull { plan.messageIdMap[it] }
+                                ),
+                            activeChildId = node.activeChildId?.let { plan.messageIdMap[it] }
+                        )
+                    }
+                )
+            }
+            val sourceMeta = dao.getRunwayConversationMetaOnce(conversationId)
+            dao.upsertRunwayConversationMeta(
+                com.example.data.local.RunwayConversationMetaEntity(
+                    conversationId = plan.conversation.id,
+                    folderId = sourceMeta?.folderId,
+                    rootMessageIdsJson = com.example.data.local.RunwayJsonSerializer
+                        .encodeStringList(
+                            sourceMeta?.rootMessageIds()
+                                ?.mapNotNull { plan.messageIdMap[it] }
+                                ?: emptyList()
+                        ),
+                    activeRootMessageId = sourceMeta?.activeRootMessageId
+                        ?.let { plan.messageIdMap[it] },
+                    activeLeafMessageId = plan.messages.lastOrNull()?.id,
+                    parameterPresetId = sourceMeta?.parameterPresetId,
+                    frequencyPenalty = sourceMeta?.frequencyPenalty ?: 0.0f,
+                    presencePenalty = sourceMeta?.presencePenalty ?: 0.0f,
+                    stopSequencesCsv = sourceMeta?.stopSequencesCsv ?: "",
+                    webSearchEnabled = sourceMeta?.webSearchEnabled ?: false,
+                    pinModelNoFallback = sourceMeta?.pinModelNoFallback ?: false,
+                    attachedDocumentIdsJson = sourceMeta?.attachedDocumentIdsJson ?: "[]",
+                    updatedAt = now
+                )
+            )
+            plan.conversation
+        }
+    }
 
     suspend fun exportSettingsJson(includeKeys: Boolean): String = withContext(Dispatchers.IO) {
         val providers = dao.getProvidersOnce()
@@ -3125,6 +3214,8 @@ class OmniRepository(
     }
 
     suspend fun clearAllData() = withContext(Dispatchers.IO) {
+        dao.deleteAllKnowledgeChunks()
+        dao.deleteAllKnowledgeDocuments()
         dao.deleteAllRunwayUsageLogs()
         dao.deleteAllRunwayParameterPresets()
         dao.deleteAllRunwayPrompts()

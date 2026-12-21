@@ -67,6 +67,18 @@ class FailoverStreamSession(
     var discardedPartialAttemptsCount: Int = 0
         private set
 
+    /**
+     * True once the current attempt's streamed output is repeating the
+     * same chunk verbatim (see [FailoverResolver.hasRepeatingTail]). The
+     * stream collector watches this and aborts the attempt, because a
+     * looping model never errors on its own and would otherwise stream
+     * forever without ever triggering failover.
+     */
+    var loopDetected: Boolean = false
+        private set
+
+    private var lastLoopCheckLength: Int = 0
+
     val hasReceivedFirstTokenInCurrentAttempt: Boolean
         get() = currentAttemptBuilder.isNotEmpty()
 
@@ -84,8 +96,19 @@ class FailoverStreamSession(
     fun onDelta(chunk: String): String {
         if (chunk.isNotEmpty()) {
             currentAttemptBuilder.append(chunk)
+            if (!loopDetected &&
+                currentAttemptBuilder.length - lastLoopCheckLength >= LOOP_CHECK_INTERVAL_CHARS
+            ) {
+                lastLoopCheckLength = currentAttemptBuilder.length
+                loopDetected = FailoverResolver.hasRepeatingTail(currentAttemptBuilder.toString())
+            }
         }
         return visibleText
+    }
+
+    private fun resetLoopCheck() {
+        loopDetected = false
+        lastLoopCheckLength = 0
     }
 
     /**
@@ -100,6 +123,7 @@ class FailoverStreamSession(
         val hadPartialText = currentAttemptBuilder.isNotEmpty()
         val discardedText = currentAttemptBuilder.toString()
         currentAttemptBuilder.setLength(0)
+        resetLoopCheck()
 
         if (hadPartialText) {
             discardedPartialAttemptsCount++
@@ -119,12 +143,14 @@ class FailoverStreamSession(
      */
     fun onRetrySameProvider() {
         currentAttemptBuilder.setLength(0)
+        resetLoopCheck()
     }
 
     /** Replaces the current attempt's text (e.g. after recovering text-format tool calls from it). */
     fun replaceCurrentAttemptText(newText: String) {
         currentAttemptBuilder.setLength(0)
         currentAttemptBuilder.append(newText)
+        resetLoopCheck()
     }
 
     /**
@@ -133,7 +159,12 @@ class FailoverStreamSession(
     fun commitCurrentAttempt(): String {
         committedBuilder.append(currentAttemptBuilder)
         currentAttemptBuilder.setLength(0)
+        resetLoopCheck()
         return committedBuilder.toString()
+    }
+
+    private companion object {
+        const val LOOP_CHECK_INTERVAL_CHARS = 128
     }
 
     fun appendSeparatorIfNeeded(separator: String = "\n\n") {
@@ -243,6 +274,53 @@ object FailoverResolver {
     fun formatRestartedNote(providerDisplayName: String): String {
         val cleanName = providerDisplayName.trim().ifBlank { "fallback provider" }
         return "restarted on $cleanName"
+    }
+
+    private const val LOOP_MIN_PERIOD_CHARS = 40
+    private const val LOOP_MAX_PERIOD_CHARS = 200
+    private const val LOOP_MIN_REPEATS = 4
+    private const val LOOP_TAIL_CHARS = 1200
+
+    /**
+     * Conservative repeating-output detector for a live stream: true only
+     * when the tail of [text] is ONE block of 40..200 chars repeated
+     * verbatim at least [LOOP_MIN_REPEATS] times back-to-back (so the
+     * repeated span is at least 160 chars) with nothing between copies.
+     * Normal text does not trip it: varied prose, numbered lists and code
+     * all differ between lines, and mostly-whitespace blocks (indentation,
+     * blank lines) never count. Deliberately strict — a missed loop just
+     * streams on as before, while a false cut would destroy a good answer.
+     */
+    fun hasRepeatingTail(text: String): Boolean {
+        if (text.length < LOOP_MIN_PERIOD_CHARS * LOOP_MIN_REPEATS) return false
+        val tail = if (text.length > LOOP_TAIL_CHARS) {
+            text.substring(text.length - LOOP_TAIL_CHARS)
+        } else {
+            text
+        }
+        for (period in LOOP_MIN_PERIOD_CHARS..LOOP_MAX_PERIOD_CHARS) {
+            val span = period * LOOP_MIN_REPEATS
+            if (span > tail.length) break
+            val blockStart = tail.length - span
+            val block = tail.substring(blockStart, blockStart + period)
+            if (block.isBlank()) continue
+            // A run of one repeated character (a markdown separator,
+            // "=====", a row of dashes) is punctuation, not a loop.
+            if (block.all { it == block[0] }) continue
+            val whitespaceCount = block.count { it.isWhitespace() }
+            if (whitespaceCount * 2 > block.length) continue
+            var repeatsVerbatim = true
+            var offset = blockStart + period
+            while (offset < tail.length) {
+                if (!tail.regionMatches(offset, block, 0, period)) {
+                    repeatsVerbatim = false
+                    break
+                }
+                offset += period
+            }
+            if (repeatsVerbatim) return true
+        }
+        return false
     }
 
     /**
@@ -584,3 +662,11 @@ object FailoverResolver {
         return list
     }
 }
+
+/**
+ * Thrown inside the chat stream collector when [FailoverStreamSession]
+ * detects a repeating-output loop, aborting the attempt immediately.
+ * The caller converts it into a synthetic stream-interruption error so
+ * the normal failover classification moves to the next provider.
+ */
+class StreamLoopDetectedException : Exception("Model output loop detected")

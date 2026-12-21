@@ -71,6 +71,8 @@ import com.example.data.agent.OmniAgentAction
 import com.example.data.agent.OmniAgentExecutionRecord
 import com.example.data.agent.OmniAgentUiState
 import com.example.data.local.McpApprovalMode
+import com.example.data.local.ProviderInstanceEntity
+import com.example.data.repository.OmniRepository
 import com.example.data.local.McpServerEntity
 import com.example.data.local.McpToolEntity
 import com.example.data.local.SkillEntity
@@ -105,7 +107,11 @@ fun OmniAutopilotScreen(
     onUndoLastCommand: () -> Unit,
     onClearHistory: () -> Unit,
     onMarkRecordDone: (String) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // Part 2 workflow execution wiring (selected provider/model).
+    workflowRepository: OmniRepository? = null,
+    workflowProvider: ProviderInstanceEntity? = null,
+    workflowModelId: String = ""
 ) {
     var isHistoryExpanded by rememberSaveable { mutableStateOf(true) }
     var confirmBeforeRun by rememberSaveable { mutableStateOf(false) }
@@ -1014,7 +1020,10 @@ fun OmniAutopilotScreen(
                 onDispatchAutomationCommand = { cmd ->
                     onCommandInputChange(cmd)
                     triggerRun(cmd)
-                }
+                },
+                workflowRepository = workflowRepository,
+                workflowProvider = workflowProvider,
+                workflowModelId = workflowModelId
             )
         }
 

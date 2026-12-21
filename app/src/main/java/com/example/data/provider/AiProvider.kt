@@ -33,7 +33,9 @@ data class NormalizedAiError(
     val suggestedFix: String,
     val unapprovedHost: String? = null,
     val details: String = "",
-    val isRetryable: Boolean = false
+    val isRetryable: Boolean = false,
+    /** Server-provided Retry-After for 429s, when the provider sent one. */
+    val retryAfterMs: Long? = null
 )
 
 data class McpToolDefinition(

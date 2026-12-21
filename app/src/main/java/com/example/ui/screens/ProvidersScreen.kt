@@ -1827,6 +1827,23 @@ private fun AddFailoverEntryDialog(
                 ?: selectedProvider?.defaultChatModelId.orEmpty()
         )
     }
+    // Model search: filters this provider's already-known models (the same
+    // list the suggested chips use) so the user can find one by typing a
+    // few letters instead of scrolling chips or typing a full Model ID.
+    var modelSearchQuery by rememberSaveable(selectedProviderId) {
+        mutableStateOf("")
+    }
+    val searchMatches = remember(providerModels, modelSearchQuery) {
+        val query = modelSearchQuery.trim()
+        if (query.length < 2) {
+            emptyList()
+        } else {
+            providerModels.filter {
+                it.modelId.contains(query, ignoreCase = true) ||
+                    it.displayName.contains(query, ignoreCase = true)
+            }.take(8)
+        }
+    }
 
     var clearDialogIme by remember { mutableStateOf<(() -> Unit)?>(null) }
 
@@ -1892,6 +1909,42 @@ private fun AddFailoverEntryDialog(
                                 onClick = { selectedModelId = mod.modelId },
                                 testTag = "failover_pick_model_${mod.modelId}"
                             )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = modelSearchQuery,
+                    onValueChange = { modelSearchQuery = it },
+                    label = { Text("Search models") },
+                    placeholder = { Text("Type a few letters — e.g. gpt, qwen, gemini") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("failover_model_search_input")
+                )
+                if (modelSearchQuery.trim().length >= 2) {
+                    if (searchMatches.isEmpty()) {
+                        Text(
+                            text = "No saved models match — type the Model ID below instead.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            searchMatches.forEach { mod ->
+                                MinimalChip(
+                                    label = mod.displayName.ifBlank { mod.modelId },
+                                    selected = selectedModelId == mod.modelId,
+                                    onClick = {
+                                        selectedModelId = mod.modelId
+                                        modelSearchQuery = ""
+                                    },
+                                    testTag = "failover_search_model_${mod.modelId}",
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
                     }
                 }

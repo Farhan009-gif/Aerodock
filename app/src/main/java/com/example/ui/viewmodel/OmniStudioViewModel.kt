@@ -282,6 +282,14 @@ private fun distillWorkBrief(
     }.take(1_200)
 }
 
+/** One Knowledge chunk actually injected for a reply (source badge). */
+data class KnowledgeSourceBadge(
+    val documentId: String,
+    val documentTitle: String,
+    val chunkIndex: Int,
+    val score: Double
+)
+
 data class OmniUiState(
     val currentTab: WorkspaceTab = WorkspaceTab.CHAT,
     val onboardingCompleted: Boolean = true,
@@ -440,6 +448,9 @@ data class OmniUiState(
     val liveInfoMaxSearchesPerMessage: Int = com.example.data.mcp.LiveInfoToolsService.DEFAULT_MAX_SEARCHES_PER_MESSAGE,
     val liveInfoRssFeeds: List<com.example.data.mcp.RssFeedConfig> = com.example.data.mcp.LiveInfoToolsService.DEFAULT_RSS_FEEDS,
     val liveInfoSourcesByMessageId: Map<String, List<com.example.data.mcp.LiveInfoSource>> = emptyMap(),
+    // 9a. Knowledge (local RAG): auto-inject switch + per-reply source badges
+    val knowledgeAutoInjectEnabled: Boolean = true,
+    val knowledgeSourcesByMessageId: Map<String, List<KnowledgeSourceBadge>> = emptyMap(),
     // 9b. Work mode (AUTO / AGENT_ONLY / MODEL_ONLY), persisted in the vault
     val workMode: WorkMode = WorkMode.AUTO,
     // 9c. Model subagents run on ("" = same as the chat's model), persisted in the vault
@@ -505,6 +516,11 @@ class OmniStudioViewModel(
 
     val clonedRepos: StateFlow<List<ClonedRepoEntity>> = repository.clonedReposFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Part 1: Knowledge library documents (for the chat RAG chip). */
+    val knowledgeDocuments: StateFlow<List<com.example.data.local.KnowledgeDocumentEntity>> =
+        repository.knowledge.documentsFlow
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // Step (1): Runway Data Layer reactive StateFlows
     val runwayFolders: StateFlow<List<com.example.data.local.RunwayFolderEntity>> = repository.runwayFoldersFlow
@@ -580,6 +596,12 @@ class OmniStudioViewModel(
     private val conversationAllowedCodeExecutionIds = mutableSetOf<String>()
 
     init {
+        _uiState.update {
+            it.copy(
+                knowledgeAutoInjectEnabled = com.example.data.knowledge.KnowledgeRepository
+                    .isAutoInjectEnabled(repository.appContext)
+            )
+        }
         viewModelScope.launch {
             voiceManager.isListening.collect { listening ->
                 _uiState.update { it.copy(isVoiceListening = listening) }
@@ -2732,6 +2754,91 @@ class OmniStudioViewModel(
         }
     }
 
+    /** Part 1: chat RAG chip / Knowledge card auto-inject switch. */
+    fun setKnowledgeAutoInjectEnabled(enabled: Boolean) {
+        com.example.data.knowledge.KnowledgeRepository
+            .setAutoInjectEnabled(repository.appContext, enabled)
+        _uiState.update {
+            it.copy(
+                knowledgeAutoInjectEnabled = enabled,
+                statusToast = if (enabled) {
+                    "Knowledge auto-inject on"
+                } else {
+                    "Knowledge auto-inject off"
+                }
+            )
+        }
+    }
+
+    /** Chat RAG chip tap: toggles auto-inject, or explains where to add docs. */
+    fun onKnowledgeChipTap() {
+        if (knowledgeDocuments.value.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    statusToast = "No Knowledge documents yet — add them in More → Knowledge."
+                )
+            }
+        } else {
+            setKnowledgeAutoInjectEnabled(!_uiState.value.knowledgeAutoInjectEnabled)
+        }
+    }
+
+    /**
+     * Part 1 "Fork from here": branches the active conversation at
+     * [message] (inclusive copy) and opens the fork. The original chat is
+     * untouched; failures surface as a toast, never a silent no-op.
+     */
+    fun forkConversationAtMessage(message: MessageEntity) {
+        if (_uiState.value.isStreaming) {
+            _uiState.update {
+                it.copy(statusToast = "Wait for the reply to finish before forking.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            repository.forkConversationAtMessage(message.conversationId, message.id)
+                .onSuccess { fork ->
+                    selectConversation(fork.id)
+                    _uiState.update {
+                        it.copy(statusToast = "Forked — you are in '${fork.title}'")
+                    }
+                }
+                .onFailure { error ->
+                    _uiState.update {
+                        it.copy(
+                            statusToast = error.message
+                                ?: "Fork failed; the original chat is unchanged."
+                        )
+                    }
+                }
+        }
+    }
+
+    /**
+     * Part 1 "Save as Memory" from a chat bubble. The dialog in ChatScreen
+     * lets the user edit the text and pick a category first; this only
+     * stores it and reports the real outcome.
+     */
+    fun saveMessageAsMemory(text: String, category: String) {
+        val saved = runCatching {
+            com.example.data.memory.AerodockMemory.addEntry(
+                repository.appContext, text, category
+            )
+        }
+        _uiState.update {
+            it.copy(
+                statusToast = when {
+                    saved.isFailure ->
+                        saved.exceptionOrNull()?.message ?: "Memory could not be saved."
+                    saved.getOrNull() != null -> "Saved to Memory ($category)"
+                    else -> "Not saved: blank, over " +
+                        "${com.example.data.memory.AerodockMemory.MAX_FACT_CHARS} characters, " +
+                        "already saved, or memory is full."
+                }
+            )
+        }
+    }
+
     fun moveConversationToFolder(conversationId: String, folderId: String?) {
         viewModelScope.launch {
             val existingMeta = dao.getRunwayConversationMetaOnce(conversationId)
@@ -4092,11 +4199,20 @@ class OmniStudioViewModel(
             saved = false
             resultText = "The user declined to save that memory. Do not try to save it again in this chat."
         } else {
-            saved = com.example.data.memory.AerodockMemory.addFact(repository.appContext, fact)
-            resultText = if (saved) {
-                "Saved to long-term memory: \"$fact\" It will be included in future chats."
-            } else {
-                "That fact is already saved (or the memory store is full) — nothing new was stored."
+            val saveOutcome = runCatching {
+                com.example.data.memory.AerodockMemory.addFact(repository.appContext, fact)
+            }
+            saved = saveOutcome.getOrDefault(false)
+            resultText = when {
+                saveOutcome.isFailure ->
+                    "Memory could not be saved: " +
+                        (saveOutcome.exceptionOrNull()?.message ?: "unknown error")
+                saved ->
+                    "Saved to long-term memory: \"$fact\" It will be included in future chats."
+                else ->
+                    "That fact was not stored: it is already saved, over " +
+                        "${com.example.data.memory.AerodockMemory.MAX_FACT_CHARS} characters, " +
+                        "or the memory store is full."
             }
         }
         dao.insertToolCallLog(
@@ -4373,7 +4489,19 @@ class OmniStudioViewModel(
             "~2,000 characters per call where the tool allows it (write the first " +
             "chunk, then extend it); very large single calls can fail to parse." +
             (previousWorkBrief(conv.id)?.let { "\n\n" + it } ?: "") +
-            (com.example.data.memory.AerodockMemory.promptBlock(repository.appContext)?.let { "\n\n" + it } ?: "") +
+            // Enabled memory entries only; a corrupt store surfaces as a
+            // toast and the turn continues without memory, never a crash
+            // and never a silent overwrite.
+            (runCatching {
+                com.example.data.memory.AerodockMemory.promptBlock(repository.appContext)
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(
+                        statusToast = "Memory could not be read: " +
+                            (error.message ?: "unknown error")
+                    )
+                }
+            }.getOrNull()?.let { "\n\n" + it } ?: "") +
             (repository.getConversationPlanText(conv.id)?.let { "\n\n" + it } ?: "")
         val providerSupportsCaching = com.example.data.provider.PromptCacheManager.supportsPromptCaching(effectiveProvider)
 
@@ -4484,13 +4612,99 @@ class OmniStudioViewModel(
             providerName = provider.displayName
         )
 
+        // Part 1 Knowledge auto-injection. Runs AFTER SmartContextTrimmer so
+        // the budget is measured against the real outbound payload: chunks
+        // only ride along while the estimated input stays under the
+        // trimmer's 60% threshold (and under a 1,500-token cap), best
+        // matches first. The block is a request-time user payload just
+        // before the latest user message — never stored in the chat.
+        // Source badges record exactly the chunks included.
+        val knowledgePayload: ChatMessagePayload? =
+            if (_uiState.value.knowledgeAutoInjectEnabled && latestUserPrompt.isNotBlank()) {
+                val searchOutcome = runCatching {
+                    repository.knowledge.search(
+                        // Cap the query: attachment text rides in the payload
+                        // and must not drown the user's actual question.
+                        latestUserPrompt.takeLast(2_000),
+                        topK = com.example.data.knowledge.KnowledgeRag.DEFAULT_TOP_K
+                    )
+                }
+                searchOutcome.onFailure { error ->
+                    _uiState.update {
+                        it.copy(
+                            statusToast = "Knowledge search failed: " +
+                                (error.message ?: "unknown error")
+                        )
+                    }
+                }
+                val results = searchOutcome.getOrDefault(emptyList())
+                if (results.isEmpty()) {
+                    null
+                } else {
+                    val thresholdTokens =
+                        com.example.data.provider.SmartContextTrimmer
+                            .calculateTrimmingThresholdTokens(
+                                modelDescriptor.contextWindow.takeIf { it > 0 }
+                            )
+                    val usedTokens =
+                        com.example.data.provider.SmartContextTrimmer.estimateInputTokens(
+                            effectiveSystemPrompt,
+                            trimmedHistoryResult.requestMessages
+                        )
+                    val budgetTokens = minOf(1_500, thresholdTokens - usedTokens)
+                    val (block, included) =
+                        com.example.data.knowledge.KnowledgeRag.buildPromptBlock(
+                            results,
+                            maxChars = (budgetTokens * 4).coerceAtLeast(0)
+                        )
+                    if (block == null) {
+                        _uiState.update {
+                            it.copy(
+                                statusToast = "Knowledge matched but did not fit " +
+                                    "this model's context budget, so it was not sent."
+                            )
+                        }
+                        null
+                    } else {
+                        _uiState.update { state ->
+                            state.copy(
+                                knowledgeSourcesByMessageId =
+                                    state.knowledgeSourcesByMessageId + (assistantMsgId to
+                                        included.map { result ->
+                                            KnowledgeSourceBadge(
+                                                documentId = result.documentId,
+                                                documentTitle = result.documentTitle,
+                                                chunkIndex = result.chunkIndex,
+                                                score = result.score
+                                            )
+                                        })
+                            )
+                        }
+                        ChatMessagePayload(role = "user", content = block)
+                    }
+                }
+            } else {
+                null
+            }
+
         val workingPayloadMessages = trimmedHistoryResult.requestMessages.toMutableList()
+        if (knowledgePayload != null) {
+            val lastUserIndex = workingPayloadMessages.indexOfLast {
+                it.role.equals("user", ignoreCase = true)
+            }
+            if (lastUserIndex >= 0) {
+                workingPayloadMessages.add(lastUserIndex, knowledgePayload)
+            } else {
+                workingPayloadMessages.add(knowledgePayload)
+            }
+        }
         val maxIterationsSetting = conv.maxToolIterations
         val isUnlimited = maxIterationsSetting >= 51
         val maxIterations = if (isUnlimited) Int.MAX_VALUE else maxIterationsSetting.coerceIn(1, 50)
         var lastToolCallSignature: String? = null
         var consecutiveIdenticalToolCalls = 0
         var narrationNudged = false
+        var emptyTurnRetried = false
         // Build-gate state (loop discipline): the commit this turn pushed
         // but has not yet verified, the sha the end-of-turn gate already
         // fired for, and consecutive failed verdicts seen this turn. Held in
@@ -4641,6 +4855,12 @@ class OmniStudioViewModel(
             val subApiKey = plan.apiKey
             val subDescriptor = plan.descriptor
             val subModelId = plan.modelId
+            // Partial-result state lives OUTSIDE withTimeoutOrNull: a timeout
+            // discards the block's locals, and the parent must still get what
+            // the subagent did instead of a bare timeout error.
+            var partialTurnsUsed = 0
+            var partialLastText = ""
+            val partialToolActivity = mutableListOf<String>()
             val timedResult = try {
                 withTimeoutOrNull(com.example.data.agent.SubagentTool.TIMEOUT_MS) {
                     // Offer tools regardless of the descriptor's function-calling
@@ -4671,10 +4891,32 @@ class OmniStudioViewModel(
                     var lastSubText = ""
                     var subTurn = 0
                     var subFormatNudged = false
+                    var subWrapUpNudged = false
+                    var subStopReason: String? = null
+                    val subToolCallCounts = mutableMapOf<String, Int>()
                     var subRepairJsonSchema: String? = null
                     var finalAnswer: String? = null
                     while (finalAnswer == null && subTurn < com.example.data.agent.SubagentTool.MAX_TURNS) {
                         subTurn++
+                        partialTurnsUsed = subTurn
+                        // Wrap-up nudge near the cap: without it a model deep in
+                        // tool calls burns the last turns and returns nothing
+                        // (60 turns, result "null", seen 2026-12-15).
+                        if (!subWrapUpNudged &&
+                            subTurn >= com.example.data.agent.SubagentTool.MAX_TURNS - 2
+                        ) {
+                            subWrapUpNudged = true
+                            subMessages.add(
+                                ChatMessagePayload(
+                                    role = "user",
+                                    content = "[System note: you have at most " +
+                                        "${com.example.data.agent.SubagentTool.MAX_TURNS - subTurn + 1} turn(s) left. " +
+                                        "Stop calling tools now and write your final answer with " +
+                                        "everything you have completed so far, including file paths " +
+                                        "and anything unfinished.]"
+                                )
+                            )
+                        }
                         val turnText = StringBuilder()
                         val turnCalls = mutableListOf<ModelToolCallRequest>()
                         var turnError: NormalizedAiError? = null
@@ -4695,9 +4937,14 @@ class OmniStudioViewModel(
                         )
                         // Free routes 429 often and a subagent has no user watching,
                         // so a rate-limited or transiently failing model request
-                        // retries in place (10s, then 20s) instead of killing the
-                        // run. The 20-minute timeout still bounds the total, and
-                        // cancellation interrupts the wait.
+                        // retries in place instead of killing the run. 429s get a
+                        // longer backoff (15s/45s/90s, honouring Retry-After when
+                        // the provider sent one, capped at 120s) because a step
+                        // right after a token-heavy previous step is exactly when
+                        // LiteRouter-style limits trip; other transient errors keep
+                        // the short 10s/20s retry. Attempts are capped either way
+                        // and the 20-minute timeout still bounds the total, so this
+                        // cannot become a retry storm. Cancellation interrupts waits.
                         var streamAttempt = 0
                         while (true) {
                             turnText.setLength(0)
@@ -4712,19 +4959,51 @@ class OmniStudioViewModel(
                                 }
                             }
                             val attemptError = turnError
-                            val retryableCategory =
-                                attemptError?.category == com.example.data.provider.ErrorCategory.RATE_LIMIT ||
-                                    attemptError?.category == com.example.data.provider.ErrorCategory.NETWORK_UNREACHABLE ||
-                                    attemptError?.category == com.example.data.provider.ErrorCategory.SERVER_ERROR
-                            if (attemptError == null || !retryableCategory || streamAttempt >= 2) {
+                            val isRateLimit = attemptError?.category ==
+                                com.example.data.provider.ErrorCategory.RATE_LIMIT
+                            val retryableCategory = isRateLimit ||
+                                attemptError?.category == com.example.data.provider.ErrorCategory.NETWORK_UNREACHABLE ||
+                                attemptError?.category == com.example.data.provider.ErrorCategory.SERVER_ERROR
+                            val maxRetries = if (isRateLimit) 3 else 2
+                            if (attemptError == null || !retryableCategory || streamAttempt >= maxRetries) {
                                 break
                             }
                             streamAttempt++
-                            kotlinx.coroutines.delay(if (streamAttempt == 1) 10_000L else 20_000L)
+                            val backoffMs = if (isRateLimit) {
+                                val scheduled = when (streamAttempt) {
+                                    1 -> 15_000L
+                                    2 -> 45_000L
+                                    else -> 90_000L
+                                }
+                                maxOf(scheduled, attemptError.retryAfterMs ?: 0L)
+                                    .coerceAtMost(120_000L)
+                            } else {
+                                if (streamAttempt == 1) 10_000L else 20_000L
+                            }
+                            kotlinx.coroutines.delay(backoffMs)
                         }
                         val errNow = turnError
                         if (errNow != null) {
-                            finalAnswer = "Error: subagent failed — ${errNow.title}: ${errNow.message}"
+                            finalAnswer = if (errNow.category ==
+                                com.example.data.provider.ErrorCategory.RATE_LIMIT
+                            ) {
+                                // Still limited after backoff: say so plainly and
+                                // keep whatever partial work exists. The "Error:"
+                                // prefix stops a chain here (later steps would hit
+                                // the same limit); earlier steps' results were
+                                // already posted individually and are preserved.
+                                "Error: subagent rate-limited (429).\n\n" +
+                                    com.example.data.agent.SubagentTool.buildPartialResult(
+                                    reason = "rate-limited by the provider (429) even after " +
+                                        "retrying with backoff — retry this step later or " +
+                                        "switch to another model/provider",
+                                    turnsUsed = subTurn,
+                                    lastMeaningfulText = lastSubText,
+                                    toolActivity = partialToolActivity
+                                )
+                            } else {
+                                "Error: subagent failed — ${errNow.title}: ${errNow.message}"
+                            }
                         } else {
                             // Free routes sometimes print tool calls as <tool_call> text
                             // instead of structured calls; recover any that name a tool
@@ -4762,12 +5041,26 @@ class OmniStudioViewModel(
                                 )
                                 continue
                             }
-                            if (effectiveText.isNotBlank()) {
+                            if (com.example.data.agent.SubagentTool.isMeaningfulText(effectiveText)) {
                                 lastSubText = effectiveText
+                                partialLastText = effectiveText
+                            }
+                            // Repeating-output loop inside one reply: stop the run
+                            // with a partial result instead of streaming on.
+                            if (com.example.data.provider.FailoverResolver.hasRepeatingTail(effectiveText)) {
+                                subStopReason = "output loop detected (the model started repeating the same text)"
+                                break
                             }
                             if (effectiveCalls.isEmpty() || subToolDefinitions.isEmpty()) {
-                                finalAnswer = effectiveText
-                                    .ifBlank { "(Subagent finished with no answer.)" }
+                                finalAnswer = if (
+                                    com.example.data.agent.SubagentTool.isMeaningfulText(effectiveText)
+                                ) {
+                                    effectiveText
+                                } else if (com.example.data.agent.SubagentTool.isMeaningfulText(lastSubText)) {
+                                    lastSubText
+                                } else {
+                                    "(Subagent finished with no answer.)"
+                                }
                             } else {
                                 subMessages.add(
                                     ChatMessagePayload(
@@ -4777,6 +5070,19 @@ class OmniStudioViewModel(
                                     )
                                 )
                                 for (subCall in effectiveCalls) {
+                                    // Loop guard: the same call with the same arguments
+                                    // over and over is a stuck model, not progress.
+                                    // Break with a partial result instead of burning
+                                    // the remaining turns (and tokens) to the cap.
+                                    val signature = com.example.data.agent.SubagentTool
+                                        .toolCallSignature(subCall.toolName, subCall.argumentsJson)
+                                    val repeatCount = (subToolCallCounts[signature] ?: 0) + 1
+                                    subToolCallCounts[signature] = repeatCount
+                                    if (repeatCount > com.example.data.agent.SubagentTool.MAX_IDENTICAL_TOOL_CALLS) {
+                                        subStopReason = "tool-call loop detected " +
+                                            "('${subCall.toolName}' called $repeatCount times with identical arguments)"
+                                        break
+                                    }
                                     // Only tools from the filtered list can run; anything
                                     // else (hallucinated names included) gets an error result
                                     // instead of an approval dialog or an MCP call.
@@ -4838,6 +5144,25 @@ class OmniStudioViewModel(
                                             }
                                         }
                                     }
+                                    // Record for the partial result: tool, path-ish
+                                    // argument if present, and outcome first line.
+                                    val pathArg = runCatching {
+                                        org.json.JSONObject(subCall.argumentsJson.ifBlank { "{}" })
+                                            .let { args ->
+                                                listOf("path", "file", "query", "url")
+                                                    .firstNotNullOfOrNull { key ->
+                                                        args.optString(key).takeIf { it.isNotBlank() }
+                                                    }
+                                            }
+                                    }.getOrNull()
+                                    val outcome = subResult.lineSequence()
+                                        .firstOrNull { it.isNotBlank() }
+                                        ?.trim()?.take(120).orEmpty()
+                                    partialToolActivity.add(
+                                        subCall.toolName +
+                                            (pathArg?.let { " ($it)" } ?: "") +
+                                            if (outcome.isNotEmpty()) " → $outcome" else ""
+                                    )
                                     subMessages.add(
                                         ChatMessagePayload(
                                             role = "tool",
@@ -4847,14 +5172,17 @@ class OmniStudioViewModel(
                                         )
                                     )
                                 }
+                                if (subStopReason != null) break
                             }
                         }
                     }
-                    finalAnswer ?: if (lastSubText.isNotBlank()) {
-                        "[Note: subagent stopped at the ${com.example.data.agent.SubagentTool.MAX_TURNS}-turn limit. Its last message:]\n$lastSubText"
-                    } else {
-                        "Error: subagent used all ${com.example.data.agent.SubagentTool.MAX_TURNS} turns without producing a final answer."
-                    }
+                    finalAnswer ?: com.example.data.agent.SubagentTool.buildPartialResult(
+                        reason = subStopReason
+                            ?: "hit the ${com.example.data.agent.SubagentTool.MAX_TURNS}-turn limit",
+                        turnsUsed = subTurn,
+                        lastMeaningfulText = lastSubText,
+                        toolActivity = partialToolActivity
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -4862,7 +5190,13 @@ class OmniStudioViewModel(
                 "Error: subagent failed — ${e.message ?: e.javaClass.simpleName}"
             }
             val finalResult = com.example.data.agent.SubagentTool.truncateResult(
-                timedResult ?: "Error: subagent timed out after ${com.example.data.agent.SubagentTool.TIMEOUT_MS / 60_000} minutes and was stopped."
+                timedResult ?: com.example.data.agent.SubagentTool.buildPartialResult(
+                    reason = "timed out after " +
+                        "${com.example.data.agent.SubagentTool.TIMEOUT_MS / 60_000} minutes",
+                    turnsUsed = partialTurnsUsed,
+                    lastMeaningfulText = partialLastText,
+                    toolActivity = partialToolActivity
+                )
             )
             // One log row per spawn, like every other tool call, so the run shows up in the
             // chat's existing tool-call UI (and the subagent's own tool calls are logged by
@@ -4956,11 +5290,11 @@ class OmniStudioViewModel(
             if (subRequest.task.isBlank()) {
                 return "Error: spawn_subagent needs a non-blank 'task' brief."
             }
-            val maxJobs = com.example.data.agent.SubagentTool.MAX_BACKGROUND_JOBS
+            val maxJobs = com.example.data.agent.SubagentTool.backgroundJobCap(repository.appContext)
             val runningCount = _uiState.value.backgroundSubagentJobs.count {
                 it.status == BackgroundSubagentStatus.RUNNING
             }
-            if (runningCount >= maxJobs) {
+            if (com.example.data.agent.SubagentTool.isAtCap(runningCount, maxJobs)) {
                 return "Error: background subagent limit reached — $maxJobs background subagents are already running. Wait for one to finish, or run this task in the foreground (background=false)."
             }
             val plan = try {
@@ -5020,11 +5354,11 @@ class OmniStudioViewModel(
             if (steps.size !in 1..maxSteps || steps.any { it.task.isBlank() }) {
                 return "Error: spawn_subagent_chain needs 1–$maxSteps steps, each with a non-blank 'task' brief. Nothing was started."
             }
-            val maxJobs = com.example.data.agent.SubagentTool.MAX_BACKGROUND_JOBS
+            val maxJobs = com.example.data.agent.SubagentTool.backgroundJobCap(repository.appContext)
             val runningCount = _uiState.value.backgroundSubagentJobs.count {
                 it.status == BackgroundSubagentStatus.RUNNING
             }
-            if (runningCount >= maxJobs) {
+            if (com.example.data.agent.SubagentTool.isAtCap(runningCount, maxJobs)) {
                 return "Error: background subagent limit reached — $maxJobs background subagents are already running. Wait for one to finish before starting a chain."
             }
             val basePlan = try {
@@ -5162,6 +5496,7 @@ class OmniStudioViewModel(
                     toolCallJsonSchema = repairJsonSchema
                 )
 
+                try {
                 repository.streamChat(request).collect { event ->
                     when (event) {
                         is ChatStreamEvent.Delta -> {
@@ -5175,6 +5510,9 @@ class OmniStudioViewModel(
                                     isStreaming = true
                                 )
                             )
+                            if (failoverSession.loopDetected) {
+                                throw com.example.data.provider.StreamLoopDetectedException()
+                            }
                         }
                         is ChatStreamEvent.ToolCall -> {
                             turnToolCalls.add(event.call)
@@ -5195,6 +5533,19 @@ class OmniStudioViewModel(
                         }
                         is ChatStreamEvent.Done -> Unit
                     }
+                }
+                } catch (e: com.example.data.provider.StreamLoopDetectedException) {
+                    // A looping model never errors on its own, so the
+                    // attempt was aborted mid-stream by the loop detector.
+                    // Surface it as a stream interruption: the failover
+                    // classification below then moves to the next provider,
+                    // exactly as it does for a dropped connection.
+                    streamError = NormalizedAiError(
+                        category = ErrorCategory.SERVER_ERROR,
+                        title = "Output loop detected",
+                        message = "Stream interrupted: the model started repeating the same output, so the attempt was stopped.",
+                        suggestedFix = "Trying the next provider in the failover chain."
+                    )
                 }
 
                 val isCancelled = !kotlinx.coroutines.currentCoroutineContext().isActive
@@ -5469,11 +5820,19 @@ class OmniStudioViewModel(
                 break
             }
 
-            if (streamError != null || toolDefinitions.isEmpty()) {
-                break
-            }
+            if (streamError != null) break
+            // Never discard parsed tool_calls just because definitions were
+            // not offered (Cascade emits calls anyway): dispatch below
+            // returns a tool error for unknown names and the loop continues
+            // so the model can answer in text instead of ending blank.
 
             if (turnToolCalls.isEmpty()) {
+                if (turnText.isBlank() && !emptyTurnRetried && iteration < maxIterations) {
+                    emptyTurnRetried = true
+                    workingPayloadMessages.add(ChatMessagePayload(role = "user",
+                        content = "[System note: your last reply was empty. Answer the user directly in text now; do not call any tool.]"))
+                    continue
+                }
                 // Narration nudge: a reply that announces an action but
                 // carries no tool call used to end the turn with nothing
                 // done ("Forking now!" — a few tokens, no call). Once

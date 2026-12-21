@@ -1043,6 +1043,13 @@ fun MinimalSettingsAndThemeScreen(
             MemoryCard()
         }
 
+        // Knowledge (local RAG): self-contained card next to Memory —
+        // import/pause/inspect/search on-device documents. See
+        // KnowledgeCard.kt and data/knowledge/.
+        item {
+            KnowledgeCard()
+        }
+
         // Kairo access: self-contained card (toggle, relay URL, pairing
         // token) — see KairoAccessCard.kt and data/kairo/.
         item {

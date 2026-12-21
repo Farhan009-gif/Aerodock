@@ -59,6 +59,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.agent.AutopilotSmartWorkflowManager
+import com.example.data.local.ProviderInstanceEntity
+import com.example.data.repository.OmniRepository
 import com.example.data.agent.CreativeIntent
 import com.example.data.agent.SkillProficiencyLevel
 import com.example.data.agent.TaskPriority
@@ -72,7 +74,12 @@ fun AutopilotSmartWorkflowSection(
     enabledSkillsCount: Int,
     enabledMcpToolsCount: Int,
     onDispatchAutomationCommand: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // Part 2: real sub-agent workflows run through OmniRepository on the
+    // selected provider/model. Nulls keep the studio browse/build-only.
+    workflowRepository: OmniRepository? = null,
+    workflowProvider: ProviderInstanceEntity? = null,
+    workflowModelId: String = ""
 ) {
     val scope = rememberCoroutineScope()
     val workflowManager = remember { AutopilotSmartWorkflowManager() }
@@ -107,8 +114,18 @@ fun AutopilotSmartWorkflowSection(
         }
     }
 
+    Column(
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        WorkflowStudioSection(
+            repository = workflowRepository,
+            provider = workflowProvider,
+            modelId = workflowModelId,
+            modifier = Modifier.fillMaxWidth()
+        )
     MinimalCard(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
             .testTag("autopilot_smart_workflow_section")
     ) {
@@ -1025,6 +1042,7 @@ fun AutopilotSmartWorkflowSection(
                 }
             }
         }
+    }
     }
 }
 

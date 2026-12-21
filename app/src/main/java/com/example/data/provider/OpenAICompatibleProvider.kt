@@ -65,6 +65,81 @@ object LiteRouterRequestGate {
  * - Mistral AI
  * - Custom (OpenAI-compatible)
  */
+
+/**
+ * Accumulates streamed tool_calls deltas (llama.cpp / Cascade dialect included):
+ * content may be ""/null, reasoning_content arrives separately and is ignored,
+ * name/id may repeat in full on every chunk instead of arriving as fragments,
+ * arguments may be a JSON object instead of a string, and index may be absent.
+ */
+internal class StreamedToolCallAccumulator {
+    private data class Slot(var id: String = "", val name: StringBuilder = StringBuilder(), val args: StringBuilder = StringBuilder())
+    private val slots = sortedMapOf<Int, Slot>()
+    private var lastIndex = 0
+    fun accept(delta: JSONObject?) {
+        val arr = delta?.optJSONArray("tool_calls")
+        if (arr != null) for (i in 0 until arr.length()) {
+            val tc = arr.optJSONObject(i) ?: continue
+            val idx = if (tc.has("index") && !tc.isNull("index")) tc.optInt("index", i) else if (slots.isEmpty()) i else lastIndex
+            lastIndex = idx
+            val slot = slots.getOrPut(idx) { Slot() }
+            tc.optString("id", "").takeIf { it.isNotBlank() }?.let { slot.id = it }
+            val fn = tc.optJSONObject("function") ?: tc
+            appendName(slot, fn.optString("name", ""))
+            appendArgs(slot, fn.opt("arguments") ?: fn.opt("args") ?: fn.opt("parameters"))
+        }
+        delta?.optJSONObject("function_call")?.let { fn ->
+            val slot = slots.getOrPut(0) { Slot() }
+            appendName(slot, fn.optString("name", ""))
+            appendArgs(slot, fn.opt("arguments"))
+        }
+    }
+    private fun appendName(slot: Slot, part: String) {
+        if (part.isEmpty()) return
+        val cur = slot.name.toString()
+        when {
+            cur.isEmpty() -> slot.name.append(part)
+            part == cur || cur.endsWith(part) && part.length > 2 -> Unit // full-name repeat
+            part.startsWith(cur) -> { slot.name.setLength(0); slot.name.append(part) }
+            else -> slot.name.append(part)
+        }
+    }
+    private fun appendArgs(slot: Slot, v: Any?) {
+        if (v == null || v == JSONObject.NULL) return
+        val part = if (v is String) v else v.toString()
+        if (part.isEmpty()) return
+        val cur = slot.args.toString()
+        if (part == cur) return
+        if (cur.isNotEmpty() && part.startsWith(cur) && part.trimStart().startsWith("{")) {
+            slot.args.setLength(0); slot.args.append(part)
+        } else slot.args.append(part)
+    }
+    fun drain(): List<ModelToolCallRequest> {
+        val out = slots.entries.mapNotNull { (idx, slot) ->
+            val name = slot.name.toString().trim()
+            if (name.isEmpty()) null else ModelToolCallRequest(
+                id = slot.id.ifBlank { "call_$idx" }, toolName = name,
+                argumentsJson = slot.args.toString().trim().ifBlank { "{}" })
+        }
+        slots.clear(); return out
+    }
+}
+
+internal fun extractDeltaText(delta: JSONObject?): String {
+    if (delta == null || delta.isNull("content")) return ""
+    val c = delta.opt("content")
+    return when (c) {
+        is String -> c
+        is JSONArray -> buildString {
+            for (i in 0 until c.length()) {
+                val part = c.optJSONObject(i)
+                append(part?.optString("text", "") ?: c.optString(i, ""))
+            }
+        }
+        else -> ""
+    }
+}
+
 class OpenAICompatibleProvider(
     private val okHttpClient: OkHttpClient
 ) : AiProvider {
@@ -610,32 +685,12 @@ class OpenAICompatibleProvider(
                 }
 
                 // Accumulators for streamed OpenAI tool_calls deltas indexed by `index`
-                val toolCallIds = mutableMapOf<Int, String>()
-                val toolCallNames = mutableMapOf<Int, StringBuilder>()
-                val toolCallArgs = mutableMapOf<Int, StringBuilder>()
+                val toolAcc = StreamedToolCallAccumulator()
                 val nonSseLinesBuffer = StringBuilder()
                 var sawSseDataLine = false
 
                 suspend fun flushStreamedToolCalls() {
-                    for ((idx, nameBuilder) in toolCallNames.entries.sortedBy { it.key }) {
-                        val toolName = nameBuilder.toString().trim()
-                        if (toolName.isNotEmpty()) {
-                            val callId = toolCallIds[idx]?.ifBlank { "call_$idx" } ?: "call_$idx"
-                            val argsStr = toolCallArgs[idx]?.toString()?.trim()?.ifBlank { "{}" } ?: "{}"
-                            emit(
-                                ChatStreamEvent.ToolCall(
-                                    ModelToolCallRequest(
-                                        id = callId,
-                                        toolName = toolName,
-                                        argumentsJson = argsStr
-                                    )
-                                )
-                            )
-                        }
-                    }
-                    toolCallIds.clear()
-                    toolCallNames.clear()
-                    toolCallArgs.clear()
+                    toolAcc.drain().forEach { emit(ChatStreamEvent.ToolCall(it)) }
                 }
 
                 // Resilient line-by-line reader that supports both SSE (`data: ...`) regardless of Content-Type
@@ -675,35 +730,11 @@ class OpenAICompatibleProvider(
                         if (choices != null && choices.length() > 0) {
                             val first = choices.optJSONObject(0)
                             val delta = first?.optJSONObject("delta") ?: first?.optJSONObject("message")
-                            val textDelta = delta?.optString("content", "")
-                                ?.takeIf { !delta.isNull("content") }
-                                .orEmpty()
-                            if (textDelta.isNotEmpty()) {
-                                emit(ChatStreamEvent.Delta(textDelta))
-                            }
+                            val textDelta = extractDeltaText(delta)
+                            if (textDelta.isNotEmpty()) emit(ChatStreamEvent.Delta(textDelta))
+                            toolAcc.accept(delta)
+                            if (first?.optString("finish_reason", "") == "tool_calls") flushStreamedToolCalls()
 
-                            val deltaToolCalls = delta?.optJSONArray("tool_calls")
-                            if (deltaToolCalls != null) {
-                                for (i in 0 until deltaToolCalls.length()) {
-                                    val tc = deltaToolCalls.optJSONObject(i) ?: continue
-                                    val idx = tc.optInt("index", i)
-                                    val idPart = tc.optString("id", "")
-                                    if (idPart.isNotBlank()) {
-                                        toolCallIds[idx] = idPart
-                                    }
-                                    val fn = tc.optJSONObject("function")
-                                    if (fn != null) {
-                                        val namePart = fn.optString("name", "")
-                                        if (namePart.isNotEmpty()) {
-                                            toolCallNames.getOrPut(idx) { StringBuilder() }.append(namePart)
-                                        }
-                                        val argsPart = fn.optString("arguments", "")
-                                        if (argsPart.isNotEmpty()) {
-                                            toolCallArgs.getOrPut(idx) { StringBuilder() }.append(argsPart)
-                                        }
-                                    }
-                                }
-                            }
                         }
 
                         val usageObj = chunkJson.optJSONObject("usage")
@@ -804,73 +835,22 @@ class OpenAICompatibleProvider(
         lines: Sequence<String>,
         emitEvent: suspend (ChatStreamEvent) -> Unit
     ) {
-        val toolCallIds = mutableMapOf<Int, String>()
-        val toolCallNames = mutableMapOf<Int, StringBuilder>()
-        val toolCallArgs = mutableMapOf<Int, StringBuilder>()
-
-        suspend fun flush() {
-            for ((idx, nameBuilder) in toolCallNames.entries.sortedBy { it.key }) {
-                val toolName = nameBuilder.toString().trim()
-                if (toolName.isNotEmpty()) {
-                    emitEvent(
-                        ChatStreamEvent.ToolCall(
-                            ModelToolCallRequest(
-                                id = toolCallIds[idx]?.ifBlank { "call_$idx" } ?: "call_$idx",
-                                toolName = toolName,
-                                argumentsJson = toolCallArgs[idx]?.toString()?.trim()?.ifBlank { "{}" } ?: "{}"
-                            )
-                        )
-                    )
-                }
-            }
-            toolCallIds.clear()
-            toolCallNames.clear()
-            toolCallArgs.clear()
-        }
-
+        val toolAcc = StreamedToolCallAccumulator()
+        suspend fun flush() { toolAcc.drain().forEach { emitEvent(ChatStreamEvent.ToolCall(it)) } }
         for (line in lines) {
             val trimmed = line.trim()
             if (!trimmed.startsWith("data:")) continue
             val dataStr = trimmed.removePrefix("data:").trim()
-            if (dataStr == "[DONE]") {
-                flush()
-                emitEvent(ChatStreamEvent.Done)
-                return
-            }
+            if (dataStr == "[DONE]") { flush(); emitEvent(ChatStreamEvent.Done); return }
             val chunkJson = runCatching { JSONObject(dataStr) }.getOrNull() ?: continue
-            val choices = chunkJson.optJSONArray("choices")
-            if (choices != null && choices.length() > 0) {
-                val delta = choices.optJSONObject(0)?.optJSONObject("delta")
-                val textDelta = delta?.optString("content", "")
-                    ?.takeIf { !delta.isNull("content") }
-                    .orEmpty()
-                if (textDelta.isNotEmpty()) {
-                    emitEvent(ChatStreamEvent.Delta(textDelta))
-                }
-                val deltaToolCalls = delta?.optJSONArray("tool_calls")
-                if (deltaToolCalls != null) {
-                    for (i in 0 until deltaToolCalls.length()) {
-                        val tc = deltaToolCalls.optJSONObject(i) ?: continue
-                        val idx = tc.optInt("index", i)
-                        val idPart = tc.optString("id", "")
-                        if (idPart.isNotBlank()) toolCallIds[idx] = idPart
-                        val fn = tc.optJSONObject("function")
-                        if (fn != null) {
-                            val namePart = fn.optString("name", "")
-                            if (namePart.isNotEmpty()) {
-                                toolCallNames.getOrPut(idx) { StringBuilder() }.append(namePart)
-                            }
-                            val argsPart = fn.optString("arguments", "")
-                            if (argsPart.isNotEmpty()) {
-                                toolCallArgs.getOrPut(idx) { StringBuilder() }.append(argsPart)
-                            }
-                        }
-                    }
-                }
-            }
+            val first = chunkJson.optJSONArray("choices")?.optJSONObject(0) ?: continue
+            val delta = first.optJSONObject("delta") ?: first.optJSONObject("message")
+            val textDelta = extractDeltaText(delta)
+            if (textDelta.isNotEmpty()) emitEvent(ChatStreamEvent.Delta(textDelta))
+            toolAcc.accept(delta)
+            if (first.optString("finish_reason", "") == "tool_calls") flush()
         }
-        flush()
-        emitEvent(ChatStreamEvent.Done)
+        flush(); emitEvent(ChatStreamEvent.Done)
     }
 
     internal fun buildChatPayloadJson(

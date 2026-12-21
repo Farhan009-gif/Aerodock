@@ -212,6 +212,12 @@ data class ConversationEntity(
     val autoSelectSkills: Boolean = false, // true = only inject skills matching user request keywords
     val mcpToolsEnabled: Boolean = true,
     val maxToolIterations: Int = 12,
+    // Fork lineage (Part 1): set only on a conversation created by
+    // "Fork from here" — the conversation it branched from and the message
+    // in that conversation the fork copied up to (inclusive). Null on
+    // ordinary conversations; the parent row is never mutated by a fork.
+    val parentConversationId: String? = null,
+    val forkedFromMessageId: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
@@ -511,3 +517,45 @@ data class ToolCallLogEntity(
 )
 
 
+
+// --- Part 1: Knowledge library (local RAG) ---
+
+/**
+ * One document in the on-device Knowledge library. The full text is NOT
+ * stored here — only its chunks (KnowledgeChunkEntity), which is all BM25
+ * retrieval needs. [isActive] false = paused: chunks stay stored but are
+ * skipped by every search and by chat auto-injection.
+ * [extractionWarning] records a truthful import caveat (e.g. best-effort
+ * PDF text, 100k truncation) so the UI can show it instead of pretending
+ * the import was perfect.
+ */
+@Entity(tableName = "knowledge_documents")
+data class KnowledgeDocumentEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val sourceName: String,
+    val mimeType: String = "",
+    val sourceType: String = "FILE", // "FILE" | "PASTE"
+    val charCount: Int = 0,
+    val chunkCount: Int = 0,
+    val isActive: Boolean = true,
+    val extractionWarning: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "knowledge_chunks",
+    indices = [
+        Index(value = ["documentId"]),
+        Index(value = ["documentId", "chunkIndex"])
+    ]
+)
+data class KnowledgeChunkEntity(
+    @PrimaryKey val id: String,
+    val documentId: String,
+    val chunkIndex: Int,
+    val text: String,
+    val charCount: Int = text.length,
+    val createdAt: Long = System.currentTimeMillis()
+)

@@ -120,11 +120,12 @@ object WebViewPreviewerSecurity {
     fun applyRestrictiveSettings(
         webView: WebView,
         onPageStartedCallback: (() -> Unit)? = null,
-        onPageFinishedCallback: (() -> Unit)? = null
+        onPageFinishedCallback: (() -> Unit)? = null,
+        javaScriptEnabled: Boolean = true
     ) {
         JsSandboxExecutor.configureLockedDownWebView(webView)
         webView.settings.apply {
-            javaScriptEnabled = true
+            this.javaScriptEnabled = javaScriptEnabled
             blockNetworkLoads = true
             blockNetworkImage = true
             allowFileAccess = false
@@ -201,6 +202,7 @@ fun WebViewPreviewer(
     title: String = "Sandboxed HTML / CSS / JS Preview Panel",
     timeoutMs: Long = JsSandboxExecutor.MAX_EXECUTION_TIME_MS,
     maxMemoryBytes: Int = JsSandboxExecutor.MAX_MEMORY_BYTES,
+    javaScriptEnabled: Boolean = true,
     onTimeout: (() -> Unit)? = null,
     onMemoryLimitExceeded: (() -> Unit)? = null
 ) {
@@ -318,19 +320,22 @@ fun WebViewPreviewer(
                             WebViewPreviewerSecurity.applyRestrictiveSettings(
                                 webView = this,
                                 onPageStartedCallback = { isPageLoading = true },
-                                onPageFinishedCallback = { isPageLoading = false }
+                                onPageFinishedCallback = { isPageLoading = false },
+                                javaScriptEnabled = javaScriptEnabled
                             )
                             webViewRef = this
                         }
                     },
                     update = { wv ->
-                        if (lastLoadedDoc != payload.fullHtmlDocument) {
-                            lastLoadedDoc = payload.fullHtmlDocument
+                        val loadKey = payload.fullHtmlDocument + "|js=" + javaScriptEnabled
+                        if (lastLoadedDoc != loadKey) {
+                            lastLoadedDoc = loadKey
                             isPageLoading = true
                             WebViewPreviewerSecurity.applyRestrictiveSettings(
                                 webView = wv,
                                 onPageStartedCallback = { isPageLoading = true },
-                                onPageFinishedCallback = { isPageLoading = false }
+                                onPageFinishedCallback = { isPageLoading = false },
+                                javaScriptEnabled = javaScriptEnabled
                             )
                             wv.loadDataWithBaseURL(
                                 "about:blank",

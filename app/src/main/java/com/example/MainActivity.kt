@@ -163,6 +163,7 @@ class MainActivity : FragmentActivity() {
             val models by viewModel.models.collectAsStateWithLifecycle()
             val conversations by viewModel.conversations.collectAsStateWithLifecycle()
             val activeMessages by viewModel.activeMessages.collectAsStateWithLifecycle()
+            val knowledgeDocuments by viewModel.knowledgeDocuments.collectAsStateWithLifecycle()
             val promptTemplates by viewModel.promptTemplates.collectAsStateWithLifecycle()
             val usageRecords by viewModel.usageRecords.collectAsStateWithLifecycle()
             val generatedImages by viewModel.generatedImages.collectAsStateWithLifecycle()
@@ -1185,7 +1186,11 @@ private fun OmniStudioRoot(
                                 onRunCodeBlock = { lang, code, msgId ->
                                     viewModel.requestRunCodeBlockWithConfirmation(lang, code, msgId.orEmpty())
                                 },
-                                onOpenHtmlPreview = viewModel::openHtmlPreviewPanel
+                                onOpenHtmlPreview = viewModel::openHtmlPreviewPanel,
+                                knowledgeDocuments = knowledgeDocuments,
+                                onKnowledgeChipTap = viewModel::onKnowledgeChipTap,
+                                onForkMessage = viewModel::forkConversationAtMessage,
+                                onSaveMessageAsMemory = viewModel::saveMessageAsMemory
                             )
                         }
 
@@ -1397,7 +1402,11 @@ private fun OmniStudioRoot(
                                 },
                                 onUndoLastCommand = viewModel::undoLastAgentCommand,
                                 onClearHistory = viewModel::clearAgentHistory,
-                                onMarkRecordDone = viewModel::markAgentRecordCompleted
+                                onMarkRecordDone = viewModel::markAgentRecordCompleted,
+                                workflowRepository = repository,
+                                workflowProvider = activeProvider,
+                                workflowModelId = activeConversation?.modelId
+                                    ?: activeProvider?.defaultChatModelId.orEmpty()
                             )
                         }
 

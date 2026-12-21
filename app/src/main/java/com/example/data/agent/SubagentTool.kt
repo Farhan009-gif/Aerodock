@@ -34,6 +34,55 @@ object SubagentTool {
     /** At most this many background subagents may run at once, app-wide. */
     const val MAX_BACKGROUND_JOBS = 12
 
+    /**
+     * Background-job cap scaled to the device's total RAM: every running subagent holds a
+     * live model conversation in memory, so low-RAM phones get a smaller cap and the flat
+     * [MAX_BACKGROUND_JOBS] stays the ceiling for big devices. Pure function of the RAM
+     * figure so it can be unit-tested without Android.
+     */
+    fun backgroundJobCap(totalRamMb: Long): Int = when {
+        totalRamMb <= 0L -> 4
+        totalRamMb <= 3_072L -> 3
+        totalRamMb <= 4_096L -> 4
+        totalRamMb <= 6_144L -> 6
+        totalRamMb <= 8_192L -> 8
+        else -> MAX_BACKGROUND_JOBS
+    }
+
+    /**
+     * The live cap at spawn time: the [backgroundJobCap] ceiling for the device's total
+     * RAM, lowered by the memory actually free right now. Total RAM alone says nothing
+     * about pressure from other apps, so availability can only pull the cap down, and a
+     * low-memory signal from the system drops it to 1 — a running job may finish, but no
+     * new crowd starts.
+     */
+    fun backgroundJobCap(totalRamMb: Long, availRamMb: Long, lowMemory: Boolean): Int {
+        if (lowMemory) return 1
+        val byAvail = when {
+            availRamMb < 400L -> 1
+            availRamMb < 800L -> 2
+            availRamMb < 1_200L -> 3
+            else -> Int.MAX_VALUE
+        }
+        return minOf(backgroundJobCap(totalRamMb), byAvail)
+    }
+
+    /** [backgroundJobCap] for this device right now, read from ActivityManager. */
+    fun backgroundJobCap(context: android.content.Context): Int {
+        val info = android.app.ActivityManager.MemoryInfo()
+        val manager =
+            context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        manager?.getMemoryInfo(info)
+        return backgroundJobCap(
+            info.totalMem / (1024L * 1024L),
+            info.availMem / (1024L * 1024L),
+            info.lowMemory
+        )
+    }
+
+    /** True when [runningCount] has reached [cap]; both spawn sites gate on this. */
+    fun isAtCap(runningCount: Int, cap: Int): Boolean = runningCount >= cap
+
     /** At most this many steps in one `spawn_subagent_chain` pipeline. */
     const val MAX_CHAIN_STEPS = 16
 
@@ -206,5 +255,55 @@ object SubagentTool {
         if (text.length <= MAX_RESULT_CHARS) return text
         return text.take(MAX_RESULT_CHARS) +
             "\n\n[Truncated: the subagent's answer was ${text.length} characters; only the first $MAX_RESULT_CHARS are shown.]"
+    }
+
+    /**
+     * True when [text] carries real content worth keeping as the subagent's
+     * last message. Tool-only turns on some free routes stream the literal
+     * text "null" (seen 2026-12-15, Qwen4 Tetris run: 60 turns, result
+     * "null"), which must never become the returned result.
+     */
+    fun isMeaningfulText(text: String): Boolean {
+        val trimmed = text.trim()
+        return trimmed.isNotEmpty() &&
+            !trimmed.equals("null", ignoreCase = true) &&
+            !trimmed.equals("undefined", ignoreCase = true)
+    }
+
+    /** Identical tool calls (same name + arguments) allowed before the run is looping. */
+    const val MAX_IDENTICAL_TOOL_CALLS = 4
+
+    /** Stable signature for loop detection: tool name plus its raw arguments. */
+    fun toolCallSignature(toolName: String, argumentsJson: String): String =
+        toolName + "\n" + argumentsJson.trim()
+
+    /**
+     * Partial result for a run stopped by the turn limit, timeout or loop
+     * detector, so the parent always gets what was done instead of
+     * null/empty: the stop reason, the tool activity log (files touched
+     * are in the entries), and the last meaningful assistant text.
+     */
+    fun buildPartialResult(
+        reason: String,
+        turnsUsed: Int,
+        lastMeaningfulText: String,
+        toolActivity: List<String>
+    ): String = buildString {
+        appendLine("[Note: subagent stopped — $reason after $turnsUsed turn(s). Partial result below; the task may be incomplete.]")
+        if (toolActivity.isNotEmpty()) {
+            appendLine()
+            appendLine("Tool activity (${toolActivity.size} call(s)):")
+            toolActivity.takeLast(30).forEach { appendLine("- $it") }
+            if (toolActivity.size > 30) {
+                appendLine("- …and ${toolActivity.size - 30} earlier call(s) not shown.")
+            }
+        }
+        appendLine()
+        if (isMeaningfulText(lastMeaningfulText)) {
+            appendLine("Last message from the subagent:")
+            append(lastMeaningfulText.trim())
+        } else {
+            append("The subagent produced no final answer text before it was stopped.")
+        }
     }
 }

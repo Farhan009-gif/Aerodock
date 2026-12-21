@@ -968,6 +968,16 @@ private fun HistoryConversationRow(
                                 .background(parseHexColorSafe(folder.colorHex))
                         )
                     }
+                    if (conversation.parentConversationId != null) {
+                        Icon(
+                            imageVector = LucideIcons.GitBranch,
+                            contentDescription = "Forked conversation",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .size(14.dp)
+                                .testTag("history_fork_icon_${conversation.id}")
+                        )
+                    }
                     Text(
                         text = highlightedTitle,
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),

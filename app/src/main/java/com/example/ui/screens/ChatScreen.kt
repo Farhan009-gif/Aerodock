@@ -115,6 +115,7 @@ import com.example.data.local.SkillEntity
 import com.example.data.local.ToolCallLogEntity
 import com.example.data.local.UsageRecordEntity
 import com.example.data.local.FileAttachmentProcessor
+import com.example.data.local.KnowledgeDocumentEntity
 import com.example.data.local.getAttachments
 import com.example.data.mcp.SkillMarkdownParser
 import com.example.data.provider.OmniRouteComboDefinition
@@ -132,6 +133,7 @@ import com.example.ui.theme.runwayIsDarkTheme
 
 import com.example.ui.theme.MonospaceFontFamily
 
+import com.example.ui.viewmodel.KnowledgeSourceBadge
 import com.example.ui.viewmodel.OmniUiState
 import com.example.ui.viewmodel.WorkMode
 import kotlinx.coroutines.launch
@@ -280,7 +282,12 @@ fun ChatWorkspaceScreen(
         description: String
     ) -> Unit = { _, _, _, _, _ -> },
     onRunCodeBlock: (language: String, code: String, messageId: String?) -> Unit = { _, _, _ -> },
-    onOpenHtmlPreview: (htmlDocument: String, title: String) -> Unit = { _, _ -> }
+    onOpenHtmlPreview: (htmlDocument: String, title: String) -> Unit = { _, _ -> },
+    // Part 1: Knowledge RAG chip, fork-from-here, save-as-memory
+    knowledgeDocuments: List<KnowledgeDocumentEntity> = emptyList(),
+    onKnowledgeChipTap: () -> Unit = {},
+    onForkMessage: (MessageEntity) -> Unit = {},
+    onSaveMessageAsMemory: (text: String, category: String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     DisposableEffect(Unit) {
@@ -975,7 +982,13 @@ fun ChatWorkspaceScreen(
                         onRemoveQueuedMessage = onRemoveQueuedMessage,
                         onOpenWorkModeSheet = { showWorkModeSheet = true },
                         onRunCodeBlock = onRunCodeBlock,
-                        onOpenHtmlPreview = onOpenHtmlPreview
+                        onOpenHtmlPreview = onOpenHtmlPreview,
+                        conversations = conversations,
+                        onSelectConversation = onSelectConversation,
+                        knowledgeDocuments = knowledgeDocuments,
+                        onKnowledgeChipTap = onKnowledgeChipTap,
+                        onForkMessage = onForkMessage,
+                        onSaveMessageAsMemory = onSaveMessageAsMemory
                     )
                 }
             }
@@ -1028,7 +1041,13 @@ fun ChatWorkspaceScreen(
                 onRemoveQueuedMessage = onRemoveQueuedMessage,
                 onOpenWorkModeSheet = { showWorkModeSheet = true },
                 onRunCodeBlock = onRunCodeBlock,
-                onOpenHtmlPreview = onOpenHtmlPreview
+                onOpenHtmlPreview = onOpenHtmlPreview,
+                conversations = conversations,
+                onSelectConversation = onSelectConversation,
+                knowledgeDocuments = knowledgeDocuments,
+                onKnowledgeChipTap = onKnowledgeChipTap,
+                onForkMessage = onForkMessage,
+                onSaveMessageAsMemory = onSaveMessageAsMemory
             )
 
             if (showHistorySheet) {
@@ -1203,7 +1222,13 @@ private fun MinimalChatCanvas(
     onRemoveQueuedMessage: (String) -> Unit = {},
     onOpenWorkModeSheet: () -> Unit = {},
     onRunCodeBlock: (language: String, code: String, messageId: String?) -> Unit = { _, _, _ -> },
-    onOpenHtmlPreview: (htmlDocument: String, title: String) -> Unit = { _, _ -> }
+    onOpenHtmlPreview: (htmlDocument: String, title: String) -> Unit = { _, _ -> },
+    conversations: List<ConversationEntity> = emptyList(),
+    onSelectConversation: (String) -> Unit = {},
+    knowledgeDocuments: List<KnowledgeDocumentEntity> = emptyList(),
+    onKnowledgeChipTap: () -> Unit = {},
+    onForkMessage: (MessageEntity) -> Unit = {},
+    onSaveMessageAsMemory: (text: String, category: String) -> Unit = { _, _ -> }
 ) {
     val listState = rememberLazyListState()
     val isDarkTheme = runwayIsDarkTheme()
@@ -1453,6 +1478,51 @@ private fun MinimalChatCanvas(
                     )
                 }
             }
+            Spacer(modifier = Modifier.width(6.dp))
+            // Part 1 Knowledge (RAG) chip: tap toggles auto-injection, or
+            // explains where to add documents when the library is empty.
+            val activeKnowledgeCount = knowledgeDocuments.count { it.isActive }
+            Surface(
+                onClick = onKnowledgeChipTap,
+                shape = RoundedCornerShape(50),
+                color = if (uiState.knowledgeAutoInjectEnabled && activeKnowledgeCount > 0) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                },
+                modifier = Modifier.testTag("knowledge_rag_chip")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = LucideIcons.Layers,
+                        contentDescription = "Knowledge",
+                        tint = if (uiState.knowledgeAutoInjectEnabled && activeKnowledgeCount > 0) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = when {
+                            knowledgeDocuments.isEmpty() -> "Knowledge · none"
+                            !uiState.knowledgeAutoInjectEnabled -> "Knowledge off"
+                            activeKnowledgeCount == 0 -> "Knowledge · paused"
+                            else -> "Knowledge on · $activeKnowledgeCount"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (uiState.knowledgeAutoInjectEnabled && activeKnowledgeCount > 0) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+            }
         }
         IconButton(
             onClick = { chromeFolded = true },
@@ -1470,6 +1540,59 @@ private fun MinimalChatCanvas(
         }
         }
 
+            }
+        }
+
+        // Part 1 fork ancestry: ancestor chips (tap to open that chat) and
+        // a marker for this fork. A deleted parent is named honestly.
+        val ancestry = remember(activeConversation, conversations) {
+            activeConversation?.let {
+                com.example.data.local.ConversationFork.ancestry(it, conversations)
+            } ?: emptyList()
+        }
+        if (activeConversation?.parentConversationId != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("fork_ancestry_chips")
+            ) {
+                Icon(
+                    imageVector = LucideIcons.GitBranch,
+                    contentDescription = "Forked conversation",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp)
+                )
+                if (ancestry.isEmpty()) {
+                    Text(
+                        text = "Forked from a deleted conversation",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    ancestry.forEach { ancestor ->
+                        MinimalChip(
+                            label = ancestor.title.ifBlank { "Untitled conversation" },
+                            selected = false,
+                            onClick = { onSelectConversation(ancestor.id) },
+                            testTag = "fork_ancestor_${ancestor.id}"
+                        )
+                        Text(
+                            text = "›",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    MinimalChip(
+                        label = "This fork",
+                        selected = true,
+                        onClick = {},
+                        testTag = "fork_ancestry_current"
+                    )
+                }
             }
         }
 
@@ -1947,7 +2070,10 @@ private fun MinimalChatCanvas(
                                         onRunCodeBlock(lang, code, msg.id)
                                     },
                                     onOpenHtmlPreview = onOpenHtmlPreview,
-                                    onOpenSubagentsTab = { showSubagentsTab = true }
+                                    onOpenSubagentsTab = { showSubagentsTab = true },
+                                    knowledgeSources = uiState.knowledgeSourcesByMessageId[msg.id].orEmpty(),
+                                    onForkMessage = { onForkMessage(msg) },
+                                    onSaveMessageAsMemory = onSaveMessageAsMemory
                                 )
                             }
 
@@ -2766,7 +2892,10 @@ private fun MinimalChatMessageItem(
     onPushToGitHub: (title: String, fileName: String, content: String) -> Unit,
     onRunCodeBlock: ((language: String, code: String) -> Unit)? = null,
     onOpenHtmlPreview: ((htmlDocument: String, title: String) -> Unit)? = null,
-    onOpenSubagentsTab: () -> Unit = {}
+    onOpenSubagentsTab: () -> Unit = {},
+    knowledgeSources: List<KnowledgeSourceBadge> = emptyList(),
+    onForkMessage: () -> Unit = {},
+    onSaveMessageAsMemory: (text: String, category: String) -> Unit = { _, _ -> }
 ) {
     val clipboard = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
@@ -2790,6 +2919,83 @@ private fun MinimalChatMessageItem(
     }
     var fullScreenAttachmentUri by remember { mutableStateOf<String?>(null) }
     var fullScreenVideoUri by remember { mutableStateOf<String?>(null) }
+    var showSaveMemoryDialog by remember { mutableStateOf(false) }
+
+    if (showSaveMemoryDialog) {
+        var memoryDraft by remember(message.id) { mutableStateOf(message.content.trim()) }
+        var memoryCategory by remember(message.id) {
+            mutableStateOf(com.example.data.memory.AerodockMemory.DEFAULT_CATEGORY)
+        }
+        val maxChars = com.example.data.memory.AerodockMemory.MAX_FACT_CHARS
+        AlertDialog(
+            onDismissRequest = { showSaveMemoryDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = "Save as Memory",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = memoryDraft,
+                        onValueChange = { memoryDraft = it },
+                        label = { Text("Fact") },
+                        supportingText = {
+                            Text(
+                                if (memoryDraft.trim().length > maxChars) {
+                                    "${memoryDraft.trim().length}/$maxChars — shorten it to save"
+                                } else {
+                                    "${memoryDraft.trim().length}/$maxChars characters"
+                                }
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("save_memory_input_${message.id}")
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        com.example.data.memory.AerodockMemory.CATEGORIES.forEach { category ->
+                            MinimalChip(
+                                label = category,
+                                selected = memoryCategory == category,
+                                onClick = { memoryCategory = category },
+                                testTag = "save_memory_category_${category.lowercase()}"
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                MinimalButton(
+                    text = "Save",
+                    onClick = {
+                        onSaveMessageAsMemory(memoryDraft.trim(), memoryCategory)
+                        showSaveMemoryDialog = false
+                    },
+                    enabled = memoryDraft.isNotBlank() &&
+                        memoryDraft.trim().length <= maxChars,
+                    testTag = "save_memory_confirm_${message.id}"
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveMemoryDialog = false }) {
+                    Text(
+                        text = "Cancel",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -2896,6 +3102,52 @@ private fun MinimalChatMessageItem(
                     }
                 }
             }
+            }
+            if (!message.isStreaming && message.content.isNotBlank()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clickable(onClick = onForkMessage)
+                            .testTag("fork_from_here_${message.id}")
+                    ) {
+                        Icon(
+                            imageVector = LucideIcons.GitBranch,
+                            contentDescription = "Fork from here",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Fork from here",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clickable { showSaveMemoryDialog = true }
+                            .testTag("save_as_memory_${message.id}")
+                    ) {
+                        Icon(
+                            imageVector = LucideIcons.Sparkles,
+                            contentDescription = "Save as Memory",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Save as Memory",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         } else {
             // AI responses: full-width card in BOTH modes (Concept A) —
@@ -3081,6 +3333,55 @@ private fun MinimalChatMessageItem(
                     }
                 }
 
+                // Part 1 Knowledge source badges: exactly the chunks injected
+                // for this reply, with their BM25 scores.
+                if (knowledgeSources.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(top = 4.dp)
+                            .testTag("knowledge_source_badges_${message.id}")
+                    ) {
+                        Icon(
+                            imageVector = LucideIcons.Layers,
+                            contentDescription = "Knowledge sources",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        knowledgeSources.forEach { source ->
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                )
+                            ) {
+                                Text(
+                                    text = "${source.documentTitle} · #${source.chunkIndex + 1} · " +
+                                        String.format(
+                                            java.util.Locale.US, "%.2f", source.score
+                                        ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(
+                                        horizontal = 8.dp, vertical = 3.dp
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (!message.isStreaming && message.content.isNotBlank()) {
+                    com.example.ui.components.ArtifactChipsForText(message.content)
+                }
+
                 // Per-message usage footer under every assistant reply (input tokens, output tokens, estimated cost)
                 if (!message.isStreaming && (message.content.isNotBlank() || toolLogs.isNotEmpty())) {
                     val footerText = remember(
@@ -3162,6 +3463,46 @@ private fun MinimalChatMessageItem(
                                     .size(15.dp)
                                     .clickable(onClick = onRegenerate)
                             )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clickable(onClick = onForkMessage)
+                                .testTag("fork_from_here_${message.id}")
+                        ) {
+                            Icon(
+                                imageVector = LucideIcons.GitBranch,
+                                contentDescription = "Fork from here",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Fork from here",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (message.content.isNotBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .clickable { showSaveMemoryDialog = true }
+                                    .testTag("save_as_memory_${message.id}")
+                            ) {
+                                Icon(
+                                    imageVector = LucideIcons.Sparkles,
+                                    contentDescription = "Save as Memory",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Save as Memory",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }

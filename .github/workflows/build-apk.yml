@@ -41,6 +41,9 @@ jobs:
           fi
           echo "Signing key: $USED"
 
+      - name: Run unit tests
+        run: gradle testDebugUnitTest --no-daemon
+
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon
 
