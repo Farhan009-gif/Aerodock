@@ -202,6 +202,17 @@ private const val NO_FABRICATION_INSTRUCTION =
         "plainly in your reply. Never invent results, claims, sources, dates, or a " +
         "demonstration exercise in place of real output."
 
+private const val APP_STATE_INSTRUCTION =
+    "You can change Aerodock's own app state with the app_state tool " +
+        "(rss_feeds, settings, prompts, memory, skills, folders, presets, " +
+        "workflows, providers, models, mcp_servers, knowledge). When the user " +
+        "asks you to add/change/remove something in the app, use app_state " +
+        "instead of telling them to do it manually in Settings; writes show " +
+        "them an approval card first. Never put API keys or tokens in " +
+        "app_state. If tool calling is unavailable, print one fenced block: " +
+        "```aerodock-action {\"action\":\"add\",\"surface\":\"rss_feeds\"," +
+        "\"payload\":{\"name\":\"X\",\"url\":\"https://...\"}}```"
+
 private const val LIVE_TOOLS_INSTRUCTION =
     "You have live web_search and news_headlines tools. For anything time-sensitive " +
         "or current, use them instead of answering from memory, and never claim you " +
@@ -224,6 +235,7 @@ private fun liveContextBlock(liveToolsOffered: Boolean): String {
     return buildString {
         append("Current date and time: ").append(clock).append(" (").append(zone.id).append(").")
         append("\n").append(NO_FABRICATION_INSTRUCTION)
+        append("\n").append(APP_STATE_INSTRUCTION)
         if (liveToolsOffered) {
             append("\n").append(LIVE_TOOLS_INSTRUCTION)
         }
@@ -4070,7 +4082,12 @@ class OmniStudioViewModel(
             com.example.data.agent.RememberFactTool.buildToolEntity(),
             com.example.data.agent.RememberFactTool.buildToolDefinition()
         )
-        return mcpTriples + runCodeTriple + spawnSubagentTriple + spawnSubagentChainTriple + workspaceTriples + askUserTriple + rememberFactTriple
+        val appStateTriple = Triple(
+            com.example.data.agent.AppStateTool.buildServerEntity(),
+            com.example.data.agent.AppStateTool.buildToolEntity(),
+            com.example.data.agent.AppStateTool.buildToolDefinition()
+        )
+        return mcpTriples + runCodeTriple + spawnSubagentTriple + spawnSubagentChainTriple + workspaceTriples + askUserTriple + rememberFactTriple + appStateTriple
     }
 
     /**
@@ -4243,6 +4260,505 @@ class OmniStudioViewModel(
             )
         )
         return saved to resultText
+    }
+
+
+    /**
+     * The app_state dispatch: generic read/write over allowlisted app
+     * surfaces (see AppStateTool). Reads run directly; writes show the
+     * approval sheet (low tier honours conversation write approval, high
+     * tier asks every time). Prior state is snapshotted into the audit log
+     * result so every write is inspectable/undoable by hand. Secrets and
+     * approval-policy surfaces are rejected in AppStateTool.parse.
+     */
+    private suspend fun handleAppStateToolCall(
+        toolCall: ModelToolCallRequest,
+        conv: ConversationEntity,
+        assistantMsgId: String,
+        iteration: Int,
+        isUnlimited: Boolean,
+        maxIterations: Int,
+        turnCounter: String,
+        workingPayloadMessages: MutableList<ChatMessagePayload>
+    ): Pair<Boolean, String> {
+        val (call, parseError) = com.example.data.agent.AppStateTool.parse(toolCall.argumentsJson)
+        if (call == null) {
+            workingPayloadMessages.add(
+                ChatMessagePayload(
+                    role = "tool", content = parseError,
+                    toolCallId = toolCall.id, toolName = toolCall.toolName
+                )
+            )
+            return false to parseError
+        }
+        val preview = com.example.data.agent.AppStateTool.preview(call)
+        // Snapshot prior surface state (best-effort) for audit/undo.
+        val priorSnapshot = if (call.isWrite) {
+            runCatching { appStateRead(call.copy(action = "list")) }
+                .getOrDefault("").take(600)
+        } else ""
+        if (call.isWrite) {
+            val approvalKey = "${conv.id}:app_state:${call.surface}"
+            val alreadyApproved = !call.isHighTier &&
+                approvalKey in conversationApprovedWriteServers
+            if (!alreadyApproved) {
+                val approvalReq = PendingToolApprovalRequest(
+                    server = com.example.data.agent.AppStateTool.buildServerEntity(),
+                    tool = com.example.data.agent.AppStateTool.buildToolEntity(),
+                    callRequest = toolCall.copy(
+                        argumentsJson = org.json.JSONObject(toolCall.argumentsJson)
+                            .put("_preview", preview).toString()
+                    ),
+                    iterationIndex = iteration,
+                    maxIterations = if (isUnlimited) 51 else maxIterations
+                )
+                _uiState.update {
+                    it.copy(
+                        pendingToolApproval = approvalReq,
+                        activeToolLoopStatus = "$turnCounter • Awaiting approval • $preview"
+                    )
+                }
+                val decision = approvalReq.decisionDeferred.await()
+                _uiState.update { it.copy(pendingToolApproval = null) }
+                val approved = when (decision) {
+                    ToolApprovalDecision.APPROVE_ONCE,
+                    ToolApprovalDecision.APPROVE_CONVERSATION_READ_ONLY -> true
+                    ToolApprovalDecision.APPROVE_CONVERSATION_WRITE -> {
+                        if (!call.isHighTier) conversationApprovedWriteServers.add(approvalKey)
+                        true
+                    }
+                    ToolApprovalDecision.DENY -> false
+                }
+                if (!approved) {
+                    val denied = "The user declined: $preview. Do not retry it in this chat."
+                    dao.insertToolCallLog(
+                        ToolCallLogEntity(
+                            id = "tcl_${UUID.randomUUID().toString().take(10)}",
+                            conversationId = conv.id, messageId = assistantMsgId,
+                            serverId = com.example.data.agent.AskUserTool.ASK_USER_SERVER_ID,
+                            serverName = com.example.data.agent.AskUserTool.ASK_USER_SERVER_NAME,
+                            toolName = toolCall.toolName,
+                            argumentsJson = toolCall.argumentsJson,
+                            resultText = denied, isSuccess = false,
+                            isDestructiveOrWrite = true
+                        )
+                    )
+                    workingPayloadMessages.add(
+                        ChatMessagePayload(
+                            role = "tool", content = denied,
+                            toolCallId = toolCall.id, toolName = toolCall.toolName
+                        )
+                    )
+                    return false to denied
+                }
+            }
+        }
+        _uiState.update {
+            it.copy(activeToolLoopStatus = "$turnCounter • $preview…")
+        }
+        val outcome = runCatching {
+            if (call.isWrite) appStateWrite(call) else appStateRead(call)
+        }
+        val ok = outcome.isSuccess &&
+            !outcome.getOrDefault("").startsWith("Error:")
+        val resultText = outcome.getOrElse {
+            "Error: app_state ${call.action} ${call.surface} failed: ${it.message}"
+        }
+        dao.insertToolCallLog(
+            ToolCallLogEntity(
+                id = "tcl_${UUID.randomUUID().toString().take(10)}",
+                conversationId = conv.id, messageId = assistantMsgId,
+                serverId = com.example.data.agent.AskUserTool.ASK_USER_SERVER_ID,
+                serverName = com.example.data.agent.AskUserTool.ASK_USER_SERVER_NAME,
+                toolName = toolCall.toolName,
+                argumentsJson = toolCall.argumentsJson,
+                resultText = if (priorSnapshot.isNotBlank()) {
+                    "$resultText\n[prior ${call.surface} snapshot] $priorSnapshot"
+                } else resultText,
+                isSuccess = ok,
+                isDestructiveOrWrite = call.isWrite
+            )
+        )
+        workingPayloadMessages.add(
+            ChatMessagePayload(
+                role = "tool", content = resultText,
+                toolCallId = toolCall.id, toolName = toolCall.toolName
+            )
+        )
+        return ok to resultText
+    }
+
+    /** app_state reads: list/get per surface, secrets never included. */
+    private suspend fun appStateRead(
+        call: com.example.data.agent.AppStateTool.Call
+    ): String {
+        val ctx = repository.appContext
+        return when (call.surface) {
+            "rss_feeds" -> _uiState.value.liveInfoRssFeeds.joinToString("\n") {
+                "${it.id} | ${it.name} | ${it.url}"
+            }.ifBlank { "No RSS feeds saved." }
+            "settings" -> {
+                val s = _uiState.value
+                val all = linkedMapOf(
+                    "theme_mode" to s.themeMode, "theme_accent" to s.themeAccent,
+                    "dynamic_color" to s.dynamicColorEnabled.toString(),
+                    "enter_to_send" to s.enterToSendEnabled.toString(),
+                    "read_replies_aloud" to s.readRepliesAloud.toString(),
+                    "live_info_web_search" to s.liveInfoWebSearchEnabled.toString(),
+                    "live_info_news" to s.liveInfoNewsHeadlinesEnabled.toString(),
+                    "live_info_max_searches" to s.liveInfoMaxSearchesPerMessage.toString(),
+                    "work_mode" to s.workMode.name,
+                    "subagent_model" to s.subagentModelId,
+                    "knowledge_auto_inject" to s.knowledgeAutoInjectEnabled.toString()
+                )
+                if (call.key.isBlank()) {
+                    all.entries.joinToString("\n") { "${it.key} = ${it.value}" }
+                } else {
+                    all[call.key]?.let { "${call.key} = $it" }
+                        ?: "Error: unknown settings key '${call.key}'. Allowed: ${all.keys.joinToString(", ")}"
+                }
+            }
+            "prompts" -> dao.getPromptTemplatesOnce().joinToString("\n") {
+                "${it.id} | ${it.title} | ${it.category}"
+            }.ifBlank { "No prompt templates." }
+            "memory" -> com.example.data.memory.AerodockMemory.loadEntries(ctx)
+                .joinToString("\n") { "${it.id} | [${it.category}] ${it.text} (enabled=${it.enabled})" }
+                .ifBlank { "Memory is empty." }
+            "skills" -> dao.getSkillsOnce().joinToString("\n") {
+                "${it.id} | ${it.name} | enabled=${it.isEnabled} | ${it.description.take(80)}"
+            }.ifBlank { "No skills installed." }
+            "folders" -> dao.getRunwayFoldersOnce().joinToString("\n") {
+                "${it.id} | ${it.name} | ${it.colorHex}"
+            }.ifBlank { "No folders." }
+            "presets" -> dao.getRunwayParameterPresetsOnce().joinToString("\n") {
+                "${it.id} | ${it.name} | temp=${it.temperature} maxTokens=${it.maxTokens} topP=${it.topP}"
+            }.ifBlank { "No parameter presets." }
+            "workflows" -> com.example.data.workflow.WorkflowDefinitionStore(ctx)
+                .loadAll().joinToString("\n") {
+                    "${it.id} | ${it.name} | builtIn=${it.isBuiltIn} | steps=${it.steps.size}"
+                }
+            "providers" -> dao.getProvidersOnce().joinToString("\n") {
+                "${it.id} | ${it.displayName} | ${it.baseUrl} | enabled=${it.isEnabled} | defaultModel=${it.defaultChatModelId}"
+            }.ifBlank { "No providers." }
+            "models" -> dao.getModelsOnce().joinToString("\n") {
+                "${it.id} | provider=${it.providerInstanceId} | ${it.modelId} | combo=${it.isCombo}"
+            }.ifBlank { "No models." }
+            "mcp_servers" -> dao.getMcpServersOnce().joinToString("\n") {
+                "${it.id} | ${it.name} | ${it.url} | enabled=${it.isEnabled}"
+            }.ifBlank { "No MCP servers." }
+            "knowledge" -> knowledgeDocuments.value.joinToString("\n") {
+                "${it.id} | ${it.title}"
+            }.ifBlank { "Knowledge library is empty." }
+            else -> "Error: surface '${call.surface}' is not readable."
+        }
+    }
+
+    /** app_state writes: dispatch to existing ViewModel/repository/dao paths. */
+    private suspend fun appStateWrite(
+        call: com.example.data.agent.AppStateTool.Call
+    ): String {
+        val p = call.payload
+        val ctx = repository.appContext
+        fun req(field: String): String = p.optString(field).trim()
+            .ifBlank { throw IllegalArgumentException("payload needs '$field'") }
+        return when (call.surface) {
+            "rss_feeds" -> when (call.action) {
+                "add", "set" -> {
+                    val url = req("url")
+                    if (!com.example.data.mcp.LiveInfoToolsService.isValidHttpsFeedUrl(url)) {
+                        "Error: only valid HTTPS RSS feed URLs are allowed."
+                    } else if (_uiState.value.liveInfoRssFeeds.any {
+                            it.url.equals(url, ignoreCase = true)
+                        }
+                    ) {
+                        "Feed already exists: $url"
+                    } else {
+                        addLiveInfoRssFeed(p.optString("name"), url)
+                        "Added RSS feed: ${p.optString("name").ifBlank { url }} ($url). " +
+                            "news_headlines can read it now" +
+                            if (_uiState.value.liveInfoNewsHeadlinesEnabled) "."
+                            else " once News headlines is enabled in Settings > Live info."
+                    }
+                }
+                "remove" -> {
+                    val target = _uiState.value.liveInfoRssFeeds.firstOrNull {
+                        it.id == call.id || it.url.equals(call.id, true) ||
+                            it.name.equals(call.id, true)
+                    } ?: return "Error: no RSS feed matching '${call.id}'."
+                    removeLiveInfoRssFeed(target.id)
+                    "Removed RSS feed: ${target.name}"
+                }
+                else -> "Error: rss_feeds supports add/remove."
+            }
+            "settings" -> {
+                val key = call.key.ifBlank { p.optString("key") }
+                val value = call.value.ifBlank { p.opt("value")?.toString().orEmpty() }
+                if (key.isBlank() || value.isBlank()) {
+                    return "Error: settings set needs key and value."
+                }
+                val bool = value.equals("true", true) || value == "1"
+                when (key) {
+                    "theme_mode" -> setThemeMode(value.uppercase())
+                    "theme_accent" -> setThemeAccent(value.uppercase())
+                    "dynamic_color" -> setDynamicColor(bool)
+                    "enter_to_send" -> setEnterToSend(bool)
+                    "read_replies_aloud" -> setReadRepliesAloud(bool)
+                    "live_info_web_search" -> setLiveInfoWebSearchEnabled(bool)
+                    "live_info_news" -> setLiveInfoNewsHeadlinesEnabled(bool)
+                    "live_info_max_searches" -> setLiveInfoMaxSearchesPerMessage(
+                        value.toIntOrNull()
+                            ?: return "Error: live_info_max_searches needs a number."
+                    )
+                    "work_mode" -> setWorkMode(
+                        runCatching { WorkMode.valueOf(value.uppercase()) }.getOrNull()
+                            ?: return "Error: work_mode must be AUTO, AGENT_ONLY or MODEL_ONLY."
+                    )
+                    "subagent_model" -> setSubagentModel(value)
+                    "knowledge_auto_inject" -> setKnowledgeAutoInjectEnabled(bool)
+                    else -> return "Error: settings key '$key' is not model-writable."
+                }
+                "Set $key = $value"
+            }
+            "prompts" -> when (call.action) {
+                "add", "set" -> {
+                    savePromptTemplate(
+                        existingId = call.id.ifBlank { null },
+                        title = req("title"),
+                        category = p.optString("category", "Custom"),
+                        promptText = p.optString("prompt_text")
+                            .ifBlank { p.optString("promptText") }
+                            .ifBlank { throw IllegalArgumentException("payload needs 'prompt_text'") },
+                        systemPromptOverride = p.optString("system_prompt")
+                    )
+                    "Saved prompt '${req("title")}'."
+                }
+                "remove" -> {
+                    deletePromptTemplate(call.id.ifBlank { req("id") })
+                    "Deleted prompt ${call.id}."
+                }
+                else -> "Error: prompts supports add/set/remove."
+            }
+            "memory" -> when (call.action) {
+                "add", "set" -> {
+                    val fact = p.optString("fact").ifBlank { p.optString("text") }
+                        .ifBlank { throw IllegalArgumentException("payload needs 'fact'") }
+                    val entry = com.example.data.memory.AerodockMemory.addEntry(
+                        ctx, fact,
+                        com.example.data.memory.AerodockMemory.normalizeCategory(
+                            p.optString("category")
+                        )
+                    )
+                    if (entry != null) "Saved to memory: \"$fact\""
+                    else "Error: fact not stored (duplicate, too long, or memory full)."
+                }
+                "remove" -> {
+                    com.example.data.memory.AerodockMemory.removeEntry(
+                        ctx, call.id.ifBlank { req("id") }
+                    )
+                    "Removed memory entry ${call.id}."
+                }
+                else -> "Error: memory supports add/remove."
+            }
+            "skills" -> when (call.action) {
+                "add" -> {
+                    val markdown = p.optString("markdown").ifBlank {
+                        val name = req("name")
+                        "---\nname: $name\ndescription: ${p.optString("description")}\n---\n" +
+                            p.optString("instructions").ifBlank { p.optString("body") }
+                    }
+                    val skill = repository.saveSkillFromMarkdown(
+                        existingId = call.id.ifBlank { null },
+                        rawMarkdown = markdown,
+                        fallbackName = p.optString("name"),
+                        fallbackDescription = p.optString("description")
+                    )
+                    "Installed skill '${skill.name}' (id=${skill.id})."
+                }
+                "set" -> {
+                    val existing = dao.getSkillsOnce().firstOrNull { it.id == call.id }
+                        ?: return "Error: no skill with id '${call.id}'."
+                    if (p.has("enabled")) {
+                        dao.upsertSkill(
+                            existing.copy(
+                                isEnabled = p.optBoolean("enabled"),
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        )
+                        "Skill '${existing.name}' enabled=${p.optBoolean("enabled")}."
+                    } else if (p.optString("markdown").isNotBlank()) {
+                        val skill = repository.saveSkillFromMarkdown(
+                            existingId = existing.id,
+                            rawMarkdown = p.optString("markdown"),
+                            isEnabled = existing.isEnabled
+                        )
+                        "Updated skill '${skill.name}'."
+                    } else "Error: skills set needs 'enabled' or 'markdown'."
+                }
+                "remove" -> {
+                    deleteSkill(call.id.ifBlank { req("id") })
+                    "Deleted skill ${call.id}."
+                }
+                else -> "Error: skills supports add/set/remove."
+            }
+            "folders" -> when (call.action) {
+                "add", "set" -> {
+                    saveRunwayFolder(
+                        existingId = call.id.ifBlank { null },
+                        name = req("name"),
+                        colorHex = p.optString("color_hex", "#6C7CFF")
+                    )
+                    "Saved folder '${req("name")}'."
+                }
+                "remove" -> {
+                    deleteRunwayFolder(call.id.ifBlank { req("id") })
+                    "Deleted folder ${call.id}."
+                }
+                else -> "Error: folders supports add/set/remove."
+            }
+            "presets" -> when (call.action) {
+                "add", "set" -> {
+                    val preset = com.example.data.local.RunwayParameterPresetEntity(
+                        id = call.id.ifBlank {
+                            "preset_${UUID.randomUUID().toString().take(8)}"
+                        },
+                        name = req("name"),
+                        description = p.optString("description"),
+                        temperature = p.optDouble("temperature", 0.7).toFloat(),
+                        maxTokens = p.optInt("max_tokens", 2048),
+                        topP = p.optDouble("top_p", 1.0).toFloat()
+                    )
+                    dao.upsertRunwayParameterPreset(preset)
+                    "Saved preset '${preset.name}' (id=${preset.id})."
+                }
+                "remove" -> {
+                    dao.deleteRunwayParameterPresetById(call.id.ifBlank { req("id") })
+                    "Deleted preset ${call.id}."
+                }
+                else -> "Error: presets supports add/set/remove."
+            }
+            "workflows" -> when (call.action) {
+                "add", "set" -> {
+                    val stepsJson = p.optJSONArray("steps")
+                        ?: return "Error: workflows payload needs steps:[{role,prompt}]."
+                    val steps = (0 until stepsJson.length()).map { i ->
+                        val s = stepsJson.optJSONObject(i) ?: org.json.JSONObject()
+                        com.example.data.workflow.WorkflowStepDefinition(
+                            id = s.optString("id").ifBlank { "step_${i + 1}" },
+                            role = s.optString("role", "Worker"),
+                            promptTemplate = s.optString("prompt")
+                                .ifBlank { s.optString("prompt_template") }
+                        )
+                    }
+                    if (steps.any { it.promptTemplate.isBlank() }) {
+                        return "Error: every workflow step needs a prompt."
+                    }
+                    val def = com.example.data.workflow.WorkflowDefinition(
+                        id = call.id.ifBlank {
+                            "workflow_${UUID.randomUUID().toString().take(12)}"
+                        },
+                        name = req("name"),
+                        description = p.optString("description"),
+                        category = p.optString("category", "Custom"),
+                        steps = steps
+                    )
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.example.data.workflow.WorkflowDefinitionStore(ctx).upsert(def)
+                    }
+                    "Saved workflow '${def.name}' (id=${def.id}, ${steps.size} steps)."
+                }
+                "remove" -> {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.example.data.workflow.WorkflowDefinitionStore(ctx)
+                            .delete(call.id.ifBlank { req("id") })
+                    }
+                    "Deleted workflow ${call.id}."
+                }
+                else -> "Error: workflows supports add/set/remove."
+            }
+            "providers" -> when (call.action) {
+                "add", "set" -> {
+                    val presetName = p.optString("preset", "CUSTOM").uppercase()
+                    val preset = runCatching {
+                        ProviderPresetType.valueOf(presetName)
+                    }.getOrDefault(ProviderPresetType.CUSTOM)
+                    saveProviderInstance(
+                        existingId = call.id.ifBlank { null },
+                        preset = preset,
+                        displayName = req("name"),
+                        baseUrl = p.optString("base_url")
+                            .ifBlank { p.optString("baseUrl") },
+                        rawApiKey = null,
+                        capabilities = setOf(CapabilityTag.CHAT),
+                        isEnabled = p.optBoolean("enabled", true),
+                        defaultChatModel = p.optString("default_chat_model")
+                    )
+                    "Saved provider '${req("name")}' WITHOUT an API key — " +
+                        "the user must add the key in Settings before it can chat."
+                }
+                "remove" -> {
+                    repository.deleteProvider(call.id.ifBlank { req("id") })
+                    "Deleted provider ${call.id} (its stored key was also removed)."
+                }
+                else -> "Error: providers supports add/set/remove."
+            }
+            "models" -> when (call.action) {
+                "add", "set" -> {
+                    val added = repository.addManualModel(
+                        providerId = req("provider_id"),
+                        rawModelId = req("model_id"),
+                        isCombo = p.optBoolean("is_combo", false)
+                    )
+                    "Added model '${added.displayName}' (id=${added.id})."
+                }
+                "remove" -> "Error: model removal is not wired (delete the provider " +
+                    "or remove it in Settings) — no model was changed."
+                else -> "Error: models supports add."
+            }
+            "mcp_servers" -> when (call.action) {
+                "add", "set" -> {
+                    val transport = runCatching {
+                        McpTransportType.valueOf(
+                            p.optString("transport", "STREAMABLE_HTTP").uppercase()
+                        )
+                    }.getOrDefault(McpTransportType.STREAMABLE_HTTP)
+                    saveMcpServer(
+                        existingId = call.id.ifBlank { null },
+                        name = req("name"),
+                        url = req("url"),
+                        transport = transport,
+                        authHeaderName = p.optString("auth_header", "Authorization"),
+                        rawToken = null,
+                        approvalMode = McpApprovalMode.ASK_EVERY_TIME,
+                        isEnabled = p.optBoolean("enabled", true)
+                    )
+                    "Saved MCP server '${req("name")}' WITHOUT a token, approval " +
+                        "ASK_EVERY_TIME — user adds any token in Settings."
+                }
+                "remove" -> {
+                    deleteMcpServer(call.id.ifBlank { req("id") })
+                    "Deleted MCP server ${call.id}."
+                }
+                else -> "Error: mcp_servers supports add/set/remove."
+            }
+            "knowledge" -> when (call.action) {
+                "add", "set" -> {
+                    val result = repository.knowledge.importPaste(
+                        title = req("title"),
+                        text = req("text")
+                    )
+                    result.fold(
+                        onSuccess = { "Added to Knowledge: '${req("title")}'." },
+                        onFailure = { "Error: knowledge import failed: ${it.message}" }
+                    )
+                }
+                "remove" -> {
+                    repository.knowledge.deleteDocument(call.id.ifBlank { req("id") })
+                    "Deleted knowledge document ${call.id}."
+                }
+                else -> "Error: knowledge supports add/remove."
+            }
+            else -> "Error: surface '${call.surface}' is not writable."
+        }
     }
 
     /**
@@ -4796,6 +5312,7 @@ class OmniStudioViewModel(
                             name == com.example.data.agent.SubagentTool.SPAWN_SUBAGENT_CHAIN_TOOL_NAME -> false
                             name == com.example.data.agent.AskUserTool.ASK_USER_TOOL_NAME -> false
                             name == com.example.data.agent.RememberFactTool.REMEMBER_FACT_TOOL_NAME -> false
+                            name == com.example.data.agent.AppStateTool.APP_STATE_TOOL_NAME -> false
                             name == com.example.data.mcp.JsSandboxExecutor.RUN_CODE_TOOL_NAME -> false
                             com.example.data.workspace.WorkspaceTools.isWorkspaceTool(name) ->
                                 com.example.data.workspace.WorkspaceTools.isSubagentSafeTool(name)
@@ -5573,10 +6090,13 @@ class OmniStudioViewModel(
                     // Free routes sometimes print tool calls as <tool_call> text
                     // instead of structured calls; recover any that name an offered
                     // tool before this attempt's text is committed as final.
+                    // app_state is always recoverable from text (aerodock-action
+                    // fallback) even when the model has no function calling.
                     val offeredNames = if (activeModelDescriptor.supportsFunctionCalling) {
-                        toolDefinitions.map { it.toolName }.toSet()
+                        toolDefinitions.map { it.toolName }.toSet() +
+                            com.example.data.agent.AppStateTool.APP_STATE_TOOL_NAME
                     } else {
-                        emptySet()
+                        setOf(com.example.data.agent.AppStateTool.APP_STATE_TOOL_NAME)
                     }
                     if (offeredNames.isNotEmpty()) {
                         val extracted = com.example.data.provider.TextToolCallParser.extract(
@@ -6188,6 +6708,27 @@ class OmniStudioViewModel(
                     recordTrajectoryStep(
                         toolCall.toolName, toolCall.argumentsJson,
                         saved, 0L, resultText
+                    )
+                    continue
+                }
+
+
+                // Built-in app_state: generic app-surface read/write,
+                // approval-gated writes (see AppStateTool tiers).
+                if (toolCall.toolName == com.example.data.agent.AppStateTool.APP_STATE_TOOL_NAME) {
+                    val (ok, resultText) = handleAppStateToolCall(
+                        toolCall = toolCall,
+                        conv = conv,
+                        assistantMsgId = assistantMsgId,
+                        iteration = iteration,
+                        isUnlimited = isUnlimited,
+                        maxIterations = maxIterations,
+                        turnCounter = turnCounter,
+                        workingPayloadMessages = workingPayloadMessages
+                    )
+                    recordTrajectoryStep(
+                        toolCall.toolName, toolCall.argumentsJson,
+                        ok, 0L, resultText
                     )
                     continue
                 }

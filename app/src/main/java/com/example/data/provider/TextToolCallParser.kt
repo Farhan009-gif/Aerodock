@@ -70,6 +70,11 @@ object TextToolCallParser {
             """<[|｜]DSML[|｜]parameter\s+name="([^"]+)"(?:\s+string="(true|false)")?\s*>(.*?)</[|｜]DSML[|｜]parameter>""",
             RegexOption.DOT_MATCHES_ALL
         )
+    // aerodock-action fallback: ```aerodock-action {json}``` -> app_state call.
+    private val ACTION_BLOCK_REGEX = Regex(
+        "```aerodock-action\\s*(\\{.*?\\})\\s*```",
+        RegexOption.DOT_MATCHES_ALL
+    )
     private val INTEGER_REGEX = Regex("""-?\d+""")
     private val DECIMAL_REGEX = Regex("""-?(\d+\.\d*|\.\d+|\d+)([eE][+-]?\d+)?""")
     private val TRAILING_COMMA_REGEX = Regex(""",\s*([}\]])""")
@@ -89,6 +94,24 @@ object TextToolCallParser {
         }
         val calls = mutableListOf<ModelToolCallRequest>()
         var text = content
+        if ("app_state" in offeredToolNames && text.contains("aerodock-action")) {
+            val pass = extractBlocks(text, ACTION_BLOCK_REGEX) { inner ->
+                val obj = runCatching { JSONObject(inner.trim()) }.getOrNull()
+                if (obj == null || !obj.has("action") || !obj.has("surface")) {
+                    emptyList()
+                } else {
+                    listOf(
+                        ModelToolCallRequest(
+                            id = "action_${UUID.randomUUID().toString().take(8)}",
+                            toolName = "app_state",
+                            argumentsJson = obj.toString()
+                        )
+                    )
+                }
+            }
+            text = pass.first
+            calls.addAll(pass.second)
+        }
         if (text.contains("tool_call>")) {
             val pass = extractBlocks(text, BLOCK_REGEX, innerGroup = 2) { inner ->
                 parseBlock(inner, offeredToolNames)
