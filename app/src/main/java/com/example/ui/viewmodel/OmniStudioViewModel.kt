@@ -4263,6 +4263,40 @@ class OmniStudioViewModel(
     }
 
 
+
+    /** Built-in ask_user/remember_fact/app_state dispatch. True = handled. */
+    private suspend fun handleBuiltinToolCall(
+        toolCall: ModelToolCallRequest,
+        conv: ConversationEntity,
+        assistantMsgId: String,
+        iteration: Int,
+        isUnlimited: Boolean,
+        maxIterations: Int,
+        turnCounter: String,
+        workingPayloadMessages: MutableList<ChatMessagePayload>,
+        recordStep: (String, String, Boolean, Long, String) -> Unit
+    ): Boolean {
+        val (ok, resultText) = when (toolCall.toolName) {
+            com.example.data.agent.AskUserTool.ASK_USER_TOOL_NAME ->
+                handleAskUserToolCall(
+                    toolCall, conv, assistantMsgId, turnCounter, workingPayloadMessages
+                )
+            com.example.data.agent.RememberFactTool.REMEMBER_FACT_TOOL_NAME ->
+                handleRememberFactToolCall(
+                    toolCall, conv, assistantMsgId, iteration, isUnlimited,
+                    maxIterations, turnCounter, workingPayloadMessages
+                )
+            com.example.data.agent.AppStateTool.APP_STATE_TOOL_NAME ->
+                handleAppStateToolCall(
+                    toolCall, conv, assistantMsgId, iteration, isUnlimited,
+                    maxIterations, turnCounter, workingPayloadMessages
+                )
+            else -> return false
+        }
+        recordStep(toolCall.toolName, toolCall.argumentsJson, ok, 0L, resultText)
+        return true
+    }
+
     /**
      * The app_state dispatch: generic read/write over allowlisted app
      * surfaces (see AppStateTool). Reads run directly; writes show the
@@ -6677,61 +6711,15 @@ class OmniStudioViewModel(
                 }
 
 
-                // Built-in ask_user: pause the turn and show the question
-                // sheet; the answer (or a dismissal) becomes the tool result.
-                // No approval is layered on top — the sheet IS the interaction.
-                if (toolCall.toolName == com.example.data.agent.AskUserTool.ASK_USER_TOOL_NAME) {
-                    val (answered, answerText) = handleAskUserToolCall(
-                        toolCall, conv, assistantMsgId, turnCounter, workingPayloadMessages
-                    )
-                    recordTrajectoryStep(
-                        toolCall.toolName, toolCall.argumentsJson,
-                        answered, 0L, answerText
-                    )
-                    continue
-                }
-
-
-                // Built-in remember_fact: saves one durable fact to the
-                // on-device memory, approval-gated like a workspace write.
-                if (toolCall.toolName == com.example.data.agent.RememberFactTool.REMEMBER_FACT_TOOL_NAME) {
-                    val (saved, resultText) = handleRememberFactToolCall(
-                        toolCall = toolCall,
-                        conv = conv,
-                        assistantMsgId = assistantMsgId,
-                        iteration = iteration,
-                        isUnlimited = isUnlimited,
-                        maxIterations = maxIterations,
-                        turnCounter = turnCounter,
-                        workingPayloadMessages = workingPayloadMessages
-                    )
-                    recordTrajectoryStep(
-                        toolCall.toolName, toolCall.argumentsJson,
-                        saved, 0L, resultText
-                    )
-                    continue
-                }
-
-
-                // Built-in app_state: generic app-surface read/write,
-                // approval-gated writes (see AppStateTool tiers).
-                if (toolCall.toolName == com.example.data.agent.AppStateTool.APP_STATE_TOOL_NAME) {
-                    val (ok, resultText) = handleAppStateToolCall(
-                        toolCall = toolCall,
-                        conv = conv,
-                        assistantMsgId = assistantMsgId,
-                        iteration = iteration,
-                        isUnlimited = isUnlimited,
-                        maxIterations = maxIterations,
-                        turnCounter = turnCounter,
-                        workingPayloadMessages = workingPayloadMessages
-                    )
-                    recordTrajectoryStep(
-                        toolCall.toolName, toolCall.argumentsJson,
-                        ok, 0L, resultText
-                    )
-                    continue
-                }
+                // Built-in ask_user / remember_fact / app_state dispatch
+                // (extracted: executeModelStream is at the JVM method-size limit).
+                if (handleBuiltinToolCall(
+                        toolCall, conv, assistantMsgId, iteration, isUnlimited,
+                        maxIterations, turnCounter, workingPayloadMessages
+                    ) { name, args, ok, ms, result ->
+                        recordTrajectoryStep(name, args, ok, ms, result)
+                    }
+                ) continue
 
 
                 // Built-in Workspace file tools: reads run directly; writes
